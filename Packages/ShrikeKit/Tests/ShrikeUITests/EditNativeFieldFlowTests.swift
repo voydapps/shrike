@@ -1990,7 +1990,7 @@ extension EditNativeFieldFlowTests {
         c.cropOverlay.perform(.resize(CropKeyGeometry.Edges(right: -1), steps: 10))
         try await until("pending crop") { c.chromeState.hasPendingToolEdits }
         viewer.savePanelResponderForTesting = { _, _ in copy }
-        viewer.editSaveAs(nil)
+        viewer.dispatch(.saveEditedFileAs)
         try await until("the copy is written") { FileManager.default.fileExists(atPath: copy.path) && !c.isSaving }
         XCTAssertEqual(try dimensions(copy), CGSize(width: 2390, height: 1600))
         XCTAssertEqual(try Data(contentsOf: url), original)

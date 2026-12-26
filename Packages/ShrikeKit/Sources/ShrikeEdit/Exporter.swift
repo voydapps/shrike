@@ -96,6 +96,8 @@ public enum ExportError: Error, Sendable, Equatable {
     /// The disk is full (found by error code, not by the message text).
     case diskFull
     case ioFailure(underlying: String)
+    /// Another app changed the file at the destination while Shrike was saving; its version was kept.
+    case changedMeanwhile
 }
 
 extension ExportError: LocalizedError {
@@ -111,6 +113,7 @@ extension ExportError: LocalizedError {
         case .backupFailed(let reason): return "The previous destination could not be backed up; nothing was overwritten. \(reason)"
         case .atomicReplaceFailed(let reason), .ioFailure(let reason): return "The output could not be committed. \(reason)"
         case .diskFull: return "There is not enough disk space to write the output."
+        case .changedMeanwhile: return "The photo was changed while Shrike was saving it. Nothing was overwritten."
         }
     }
 }
@@ -191,7 +194,7 @@ public actor ImageExporter {
     package func exportReporting(
         recipe: EditRecipe,
         from source: URL,
-        to destination: URL,
+        to shownDestination: URL,
         format: ExportFormat,
         quality: Double = ImageExporter.defaultQuality,
         preserveEXIF: Bool = true,
@@ -200,9 +203,18 @@ public actor ImageExporter {
         resourceContext: ImageExportResourceContext? = nil,
         resourceCategory: ImageResourceCategory = .exportWork
     ) async throws -> (record: BackupRecord?, backupsNotSaved: Int) {
+        // A save in place through a symbolic link edits the real photo, and the link stays. Only in place:
+        // a Save As onto a link to ANOTHER photo must not overwrite that photo somewhere else.
+        // Decided once: after the replace the file has another identity, and a URL remembers the old one.
+        let inPlace = FileIdentity.sameFile(source, shownDestination)
+        let destination = inPlace ? SymbolicLink.realFile(of: shownDestination) : shownDestination
         let activeWork = ActiveWork.shared.begin(kind: .save, detail: destination.lastPathComponent)
         defer { ActiveWork.shared.end(activeWork) }
         try Task.checkCancellation()
+        // What the save will replace, as it is before the first byte is read (nil: nothing there).
+        NetworkDate.settle(destination)
+        let destinationAsRead = FileStamp(of: destination)
+        try FileOps.checkCanChange(destination)           // a new name too: Shrike could not change that photo afterwards
         // 1. Read the source.
         guard FileManager.default.fileExists(atPath: source.path) else {
             throw ExportError.sourceMissing
@@ -213,7 +225,7 @@ public actor ImageExporter {
         //    Save As already, via `ExportFormat.inPlaceFormat(for:)`.
         try Self.validateDestination(source: source, destination: destination, format: format)
         let operations = await recipe.snapshot()
-        if FileIdentity.sameFile(source, destination),
+        if inPlace,
            Self.capability(for: source, operations: operations, format: format).requiresCopy {
             throw ExportError.inPlaceWriteNotAllowed
         }
@@ -278,7 +290,7 @@ public actor ImageExporter {
             throw ExportError.recipeApplyFailed
         }
         try await check(.rendered)
-        if FileIdentity.sameFile(source, destination), storedImage.bitsPerComponent > finalImage.bitsPerComponent {
+        if inPlace, storedImage.bitsPerComponent > finalImage.bitsPerComponent {
             throw ExportError.inPlaceWriteNotAllowed
         }
 
@@ -310,37 +322,68 @@ public actor ImageExporter {
         try await check(.encoded)
 
         // 4. Back up whatever we are about to replace. No backup, no
-        // overwrite.
+        // overwrite. From here to the end no other operation of Shrike touches files.
+        // The copy is made and compared before that; `backup` checks it again.
+        var ready: BackupStore.PreparedBackup?
+        if let backupStore, destinationAsRead != nil, FileStamp(of: destination) == destinationAsRead {
+            ready = try? await backupStore.prepareBackup(destination)      // a failure shows again below
+        }
+        defer { if let ready { backupStore?.discard(ready) } }
+        await FileWorkGate.shared.enter(.save, at: destination)
+        defer { FileWorkGate.shared.leave() }
         let replacing = FileManager.default.fileExists(atPath: destination.path)
         var record: BackupRecord?
         var notSaved = 0
         if replacing, let backupStore {
             try await check(.beforeBackup)
+            guard FileStamp(of: destination) == destinationAsRead else { throw ExportError.changedMeanwhile }
             do {
-                record = try await backupStore.backup(destination, reason: backupReason)
+                let copy = ready
+                ready = nil
+                record = try await backupStore.backup(destination, using: copy, reason: backupReason)
             } catch {
+                guard FileStamp(of: destination) == destinationAsRead else { throw ExportError.changedMeanwhile }
                 throw ExportError.backupFailed(underlying: "\(error)")
             }
         }
-        try await check(.beforeCommit)
+        // While the old photo is still there: an Undo gives it its own rating back.
+        // Not for a save in place: through a link the two URLs differ, and it is still the same photo.
+        var stars: FileRecord?
+        if replacing, !inPlace, let metadataStore {
+            stars = await metadataStore.records(for: [destination])[destination]
+            try? await metadataStore.willReplace(destination)
+        }
+        func notReplaced() async {
+            if let stars, let metadataStore { await metadataStore.giveBack(stars, at: destination) }
+        }
+        do {
+            try await check(.beforeCommit)
+            // Again: a version saved during the backup is in no backup.
+            guard FileStamp(of: destination) == destinationAsRead else { throw ExportError.changedMeanwhile }
+        } catch {
+            await notReplaced()
+            throw error
+        }
 
-        // 5. Atomic replace. Same-directory guarantee keeps the rename
-        // on one filesystem, which is what `replaceItemAt` requires for
+        // 5. Atomic replace, with nothing awaited since the last look at the file. Same-directory
+        // guarantee keeps the rename on one filesystem, which is what `replaceItemAt` requires for
         // the atomic path.
         do {
             if replacing {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: tmpURL)
+                try FileOps.replace(destination, with: tmpURL)
             } else {
                 try FileManager.default.moveItem(at: tmpURL, to: destination)
             }
         } catch {
+            await notReplaced()
+            if let record, let lost = await backupStore?.bringBackIfGone(record, stars: stars) { throw lost }
             if BackupStore.isOutOfSpace(error) { throw ExportError.diskFull }
             throw ExportError.atomicReplaceFailed(underlying: "\(error)")
         }
 
         // 5a. Remember how the file looks now, so the chain applies only while it still does
         // Not for a Save As onto another photo: that chain is moved away below.
-        if record != nil, let backupStore, FileIdentity.sameFile(source, destination) {
+        if record != nil, let backupStore, inPlace {
             await backupStore.noteWritten(destination)
         }
 
@@ -349,7 +392,7 @@ public actor ImageExporter {
         // the victim, not the path. Otherwise "Revert to Original" on the
         // new file at this path would bring back the replaced photo.
         // Same shape as `FileOps.clearForReplace`, which re-keys to the Trash.
-        if record != nil, let backupStore, !FileIdentity.sameFile(source, destination) {
+        if record != nil, let backupStore, !inPlace {
             let aside = await backupStore.detachForReplace(chainAt: destination)   // with a clock and the real path
             if aside.failed > 0 { notSaved = 1 }
         }
@@ -357,8 +400,9 @@ public actor ImageExporter {
         // 6. Keep the user's rating / flag / tags with the file. The file
         // is already written, so a metadata hiccup must not fail the save.
         if let metadataStore {
-            if FileIdentity.sameFile(source, destination) {
-                try? await metadataStore.rekey(from: destination, to: destination)
+            if inPlace {
+                // Ratings are kept by the path the user sees.
+                try? await metadataStore.rekey(from: shownDestination, to: shownDestination)
             } else {
                 try? await metadataStore.copyMetadata(from: source, to: destination)
             }

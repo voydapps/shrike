@@ -52,6 +52,7 @@ public struct ShrikeServices: Sendable {
         self.metadataStore = metadataStore
     }
 
+#if DEBUG
     /// Every viewer (and compare) window gets its
     /// OWN decode queue — a shared one let window B's list replace window
     /// A's, so A showed B's photos. The queue reads the max-long-edge pref
@@ -60,6 +61,7 @@ public struct ShrikeServices: Sendable {
     public func makeDecodeQueue(preparer: DisplayPreparer? = nil) -> DecodeQueue {
         DecodeQueue(preparer: preparer)
     }
+#endif
 
     public func makeDisplayDecodeQueue() -> DecodeQueue {
         let owner = ImageResourceOwner()
@@ -177,24 +179,6 @@ public actor NavigationController {
         return try? await cache.thumbnail(for: source, maxPixelSize: maxPixelSize)
     }
 
-    /// Fetch the source's **embedded preview** for `index` — the
-    /// camera-instant path. Bypasses the ThumbnailCache entirely; the
-    /// embedded preview lives in the source container and ImageIO can
-    /// return it in 10-30 ms without decoding the full image.
-    ///
-    /// Returns `nil` when:
-    ///   - the index is out of range,
-    ///   - the underlying source has no embedded preview (small JPGs,
-    ///     non-camera-out files, formats that don't support previews),
-    ///   - or the read throws (file gone, disk fault) — silently, since
-    ///     this is a best-effort fast path. The viewer falls through to
-    ///     the ThumbnailCache bridge in any of these cases.
-    public func embeddedPreview(at index: Int) async -> CGImage? {
-        guard sources.indices.contains(index) else { return nil }
-        let source = sources[index]
-        return try? await source.loadEmbeddedPreview()
-    }
-
     public func setNavigation(list: [any ImageSource], currentIndex: Int) async {
         trimmed = false
         self.sources = list
@@ -266,10 +250,12 @@ public actor NavigationController {
     }
     public func index() -> Int { currentIndex }
 
+#if DEBUG
     public func currentSource() -> (any ImageSource)? {
         guard sources.indices.contains(currentIndex) else { return nil }
         return sources[currentIndex]
     }
+#endif
 
     public func sourceAt(_ index: Int) -> (any ImageSource)? {
         guard sources.indices.contains(index) else { return nil }
@@ -280,6 +266,8 @@ public actor NavigationController {
         await queue.current()
     }
 
+#if DEBUG
+    // Only tests step through the photos this way.
     public func advance() async throws -> (image: CGImage, index: Int) {
         guard !sources.isEmpty else { throw Error.emptyList }
         do {
@@ -321,4 +309,5 @@ public actor NavigationController {
             throw Error.decodeFailed
         }
     }
+#endif
 }

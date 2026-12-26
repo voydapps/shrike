@@ -167,32 +167,4 @@ final class NavigationControllerTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
     }
-
-    // MARK: - Embedded preview path
-
-    /// `embeddedPreview(at:)` must return nil for an out-of-range index
-    /// rather than throwing — this is the contract the viewer relies on
-    /// to silently fall through to the ThumbnailCache bridge.
-    func testEmbeddedPreview_OutOfRangeReturnsNil() async {
-        let queue = DecodeQueue()
-        let nav = NavigationController(queue: queue)
-        let sources: [any ImageSource] = [StubSource(identifier: "x")]
-        await nav.setNavigation(list: sources, currentIndex: 0)
-
-        let preview = await nav.embeddedPreview(at: 99)
-        XCTAssertNil(preview)
-    }
-
-    /// Stub source's default `loadEmbeddedPreview` returns nil (protocol
-    /// extension default). Verifies that nil bubbles cleanly through
-    /// NavigationController without throwing.
-    func testEmbeddedPreview_StubSourceReturnsNil() async {
-        let queue = DecodeQueue()
-        let nav = NavigationController(queue: queue)
-        let sources: [any ImageSource] = [StubSource(identifier: "x")]
-        await nav.setNavigation(list: sources, currentIndex: 0)
-
-        let preview = await nav.embeddedPreview(at: 0)
-        XCTAssertNil(preview, "stub source has no preview; controller must surface nil cleanly")
-    }
 }

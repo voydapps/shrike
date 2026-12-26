@@ -15,7 +15,7 @@ for f in index.html changelog.html style.css site.js 404.html robots.txt sitemap
          screenshots/edit.webp screenshots/full/edit.webp \
          screenshots/fullscreen.webp screenshots/full/fullscreen.webp \
          screenshots/info-histogram.webp screenshots/full/info-histogram.webp \
-         screenshots/viewer.webp screenshots/full/viewer.webp; do
+         screenshots/viewer.webp screenshots/full/viewer.webp screenshots/viewer-1200.webp; do
   [ -f "site/$f" ] || bad "missing site/$f"
 done
 
@@ -30,6 +30,10 @@ grep -n 'PLACEHOLDER' site/*.html && bad "placeholder text left in site/*.html"
 
 # Local files: every relative href/src in index.html and changelog.html must exist.
 for ref in $(grep -ohE '(href|src)="[^"#:]+"' site/index.html site/changelog.html | sed -E 's/^[a-z]+="//; s/"$//' | sort -u); do
+  [ -e "site/$ref" ] || bad "a page points to missing file: $ref"
+done
+
+for ref in $(grep -ohE 'srcset="[^"]+"' site/index.html | sed -E 's/^srcset="//; s/"$//' | tr ',' '\n' | awk '{print $1}'); do
   [ -e "site/$ref" ] || bad "a page points to missing file: $ref"
 done
 

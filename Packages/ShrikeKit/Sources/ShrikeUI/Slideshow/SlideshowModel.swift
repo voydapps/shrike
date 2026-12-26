@@ -89,7 +89,6 @@ struct SlideshowPlaylist: Equatable {
     }
 
     var current: Int? { order.isEmpty ? nil : order[position] }
-    var isAtEnd: Bool { position >= order.count - 1 }
 
     /// Random on: the current item stays first, the rest are shuffled.
     /// Random off: back to list order at the current item.

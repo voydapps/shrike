@@ -75,15 +75,19 @@ public struct HistogramData: Sendable, Equatable {
         pixelCount: 0, sampleWidth: 0, sampleHeight: 0
     )
 
+#if DEBUG
     /// Percentage (0–100) of pixels whose luminance is pure black (bin 0).
     public var shadowsClippedPercent: Double {
         percent(luminance[0])
     }
+#endif
 
+#if DEBUG
     /// Percentage (0–100) of pixels whose luminance is pure white (bin 255).
     public var highlightsClippedPercent: Double {
         percent(luminance[255])
     }
+#endif
 
     /// Percentage of pixels with any channel at 0 (shadow clip mark).
     public var anyChannelShadowsClippedPercent: Double {
@@ -116,13 +120,16 @@ public struct HistogramData: Sendable, Equatable {
         }
     }
 
+#if DEBUG
     /// Percentage of pixels at 0 / 255 in one channel — for per-channel
     /// clipping warnings.
     public func clippedPercent(_ channel: Channel) -> (shadows: Double, highlights: Double) {
         let b = bins(channel)
         return (percent(b[0]), percent(b[255]))
     }
+#endif
 
+#if DEBUG
     /// Largest bin across all four channels, for normalising a drawing.
     /// `excludingEnds` skips bins 0 and 255 so a clipped spike doesn't
     /// flatten the rest of the curve.
@@ -134,6 +141,7 @@ public struct HistogramData: Sendable, Equatable {
         }
         return best
     }
+#endif
 
     private func percent(_ count: UInt32) -> Double {
         percent(Int(count))

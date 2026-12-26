@@ -49,6 +49,8 @@ final class EditQuietLinkButton: NSButton {
     }
     override func mouseEntered(with event: NSEvent) { isHovered = isEnabled }
     override func mouseExited(with event: NSEvent) { isHovered = false }
+#if DEBUG
     /// Test seam: the hover look without a pointer.
     func setHoveredForTesting(_ hovered: Bool) { isHovered = hovered }
+#endif
 }

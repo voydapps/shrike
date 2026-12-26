@@ -163,8 +163,10 @@ final class InspectorPanel: HUDSurfaceView {
         return hostingView
     }
 
+#if DEBUG
     /// Test seam — the header row's frame in panel coordinates.
     internal var headerFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return headerRow.frame }
+#endif
 
     func setPinned(_ flag: Bool) {
         pinned = flag
@@ -190,8 +192,10 @@ final class InspectorPanel: HUDSurfaceView {
         updateIndexSummary(index: index, total: total)
     }
 
+#if DEBUG
     /// Test seam: the "n of N" line.
     var indexSummaryForTesting: String { viewModel.indexSummary }
+#endif
 
     func updateIndexSummary(index: Int, total: Int) {
         let text = "\((index + 1).formatted(.number)) of \(total.formatted(.number))"
@@ -223,18 +227,78 @@ final class InspectorPanel: HUDSurfaceView {
     private func applyURL(_ url: URL?) {
         guard url != viewModel.url else { return }
         viewModel.url = url
-        viewModel.originalKeptSince = nil
         infoTask?.cancel()
         infoLanded = false
+        heldOriginal = nil
         guard let url else {
+            endStaleLimit()
+            blanked = false
+            editsOld = false
             viewModel.facts = InspectorFacts()
+            viewModel.originalKeptSince = nil
+            viewModel.originalStale = false
             return
         }
-        // No disk call on the next/prev path: the rows the Browser's listing
-        // already knows are filled now; the header read off the main thread
-        // confirms or corrects them.
-        viewModel.facts = Self.knownFacts(url: url, listingFacts[url])
+        editsOld = viewModel.originalKeptSince != nil
+        // No disk call on the next/prev path. With no rows yet, those the
+        // Browser's listing knows are filled now. Rows of another photo stay
+        // until the header is read, so the panel does not shrink and grow;
+        // after `staleLimit` what is not known goes blank.
+        if viewModel.facts.file.isEmpty {
+            viewModel.facts = Self.knownFacts(url: url, listingFacts[url])
+        } else if blanked {
+            blankOldValues()
+        } else if staleTask == nil {
+            // Not started again by each photo: a held key must not put it off.
+            staleTask = Task { [weak self, staleLimit] in
+                try? await Task.sleep(for: staleLimit)
+                guard !Task.isCancelled, let self else { return }
+                self.staleTask = nil
+                self.blanked = !self.infoLanded
+                self.blankOldValues()
+            }
+        }
         readInfo(url)
+    }
+
+    /// Runs while rows or the Edits line of another photo are on screen.
+    private var staleTask: Task<Void, Never>?
+    /// `staleLimit` has passed and the shown photo is still not read.
+    private var blanked = false
+    /// The Edits line on screen is another photo's.
+    private var editsOld = false
+    /// The shown photo's Edits answer, waiting for its rows: one change.
+    private var heldOriginal: (available: Bool, text: String?)?
+
+    private func endStaleLimit() {
+        staleTask?.cancel()
+        staleTask = nil
+    }
+
+    /// The rows keep their place; only what the listing knows of the shown
+    /// photo is filled in.
+    private func blankOldValues() {
+        if !infoLanded, let url = viewModel.url {
+            let known = Self.knownFacts(url: url, listingFacts[url]).file
+            var facts = viewModel.facts
+            for i in facts.file.indices {
+                let label = facts.file[i].label
+                if let row = known.first(where: { $0.label == label && $0.value != InspectorRows.emptyValue }) {
+                    facts.file[i] = row
+                } else {
+                    facts.file[i].hidden = true
+                }
+            }
+            for i in facts.capture.indices { facts.capture[i].hidden = true }
+            facts.coordinate = nil   // the Location line goes unseen with it
+            viewModel.facts = facts
+        }
+        if let held = heldOriginal {
+            showOriginal(held)
+        } else if editsOld {
+            viewModel.originalStale = true
+            viewModel.originalAvailable = false
+        }
     }
 
     /// What the paired Browser's listing knows of each photo (size, date,
@@ -272,8 +336,12 @@ final class InspectorPanel: HUDSurfaceView {
     private func setListingFactsKeepingGeneration(_ facts: [URL: InspectorFileInput]) {
         listingFacts = facts
         // A new viewer shows its first photo before the listing arrives.
-        if let url = viewModel.url, !infoLanded, let known = facts[url] {
-            viewModel.facts = Self.knownFacts(url: url, known)
+        if let url = viewModel.url, !infoLanded {
+            if blanked {
+                blankOldValues()
+            } else if staleTask == nil, let known = facts[url] {
+                viewModel.facts = Self.knownFacts(url: url, known)
+            }
         }
     }
 
@@ -298,11 +366,20 @@ final class InspectorPanel: HUDSurfaceView {
     }
 
     private func readInfo(_ url: URL) {
+#if DEBUG
+        let gate = readGateForTesting
+#endif
         infoTask = Task { [weak self] in
+#if DEBUG
+            await gate?(url)
+#endif
             let stat = await Task.detached(priority: .userInitiated) { Self.fileStat(url) }.value
             let info = try? await PhotoInfo.read(url)
             guard !Task.isCancelled, let self, self.viewModel.url == url else { return }
             self.infoLanded = true
+            self.blanked = false
+            if let held = self.heldOriginal { self.showOriginal(held) }
+            if !self.editsOld { self.endStaleLimit() }
             self.viewModel.facts = InspectorRows.facts(url: url, fileSize: stat.size, info: info,
                                                        modified: stat.modified, type: stat.type)
         }
@@ -313,10 +390,12 @@ final class InspectorPanel: HUDSurfaceView {
         if viewModel.alsoLine != line { viewModel.alsoLine = line }
     }
 
+#if DEBUG
     /// Rating, flag, tags and the edited state of the displayed item.
     /// Histogram band (248 × 96).
     /// Test seam: the Histogram section is drawn.
     var histogramSectionShownForTesting: Bool { viewModel.histogramVisible }
+#endif
 
     func updateHistogramVisible(_ visible: Bool) {
         if viewModel.histogramVisible != visible { viewModel.histogramVisible = visible }
@@ -335,25 +414,39 @@ final class InspectorPanel: HUDSurfaceView {
     /// `backupExpected`: an edit was saved before, so a missing original is
     /// worth saying. A never-edited photo shows no Edits row at all.
     func updateOriginalDate(_ date: Date?, backupExpected: Bool = true) {
-        viewModel.originalAvailable = date != nil
-        if let date {
-            viewModel.originalKeptSince = "Original backup available · " + InspectorRows.originalKept(since: date)
-        } else {
-            viewModel.originalKeptSince = backupExpected ? "Original backup unavailable" : nil
+        let text = date.map { "Original backup available · " + InspectorRows.originalKept(since: $0) }
+            ?? (backupExpected ? "Original backup unavailable" : nil)
+        editsOld = false
+        if !infoLanded, !blanked, staleTask != nil {
+            heldOriginal = (date != nil, text)
+            return
         }
+        showOriginal((date != nil, text))
+        if infoLanded { endStaleLimit() }
+    }
+
+    private func showOriginal(_ original: (available: Bool, text: String?)) {
+        heldOriginal = nil
+        viewModel.originalStale = false
+        viewModel.originalAvailable = original.available
+        viewModel.originalKeptSince = original.text
     }
 
     private var infoTask: Task<Void, Never>?
+    /// How long another photo's rows may stand under the new name.
+    var staleLimit: Duration = .milliseconds(200)
+#if DEBUG
+    /// Test seam: stands for a slow header read.
+    var readGateForTesting: (@Sendable (URL) async -> Void)?
+#endif
 
     // MARK: - Test seams
 
+#if DEBUG
     /// Replacement — exposes the corner overlay so overlap
     /// tests can assert its top-right placement and that it doesn't
     /// overlap the content bounds (rounded rect, 20×20 at 8 pt inset).
     var pinOverlayForTesting: PinCornerOverlay { pinOverlay }
-
-    /// Current pin state mirror.
-    var pinOverlayPinnedForTesting: Bool { pinOverlay.isPinnedForTesting }
 
     /// Exposes the content hosting view for overlap assertions (builds
     /// it if the panel has not shown yet).
@@ -364,9 +457,12 @@ final class InspectorPanel: HUDSurfaceView {
 
     /// The rows on screen (tests).
     var modelForTesting: InspectorViewModel { viewModel }
+#endif
 
+#if DEBUG
     /// Waits for the header read of the current file (tests).
     func waitForInfo() async { await infoTask?.value }
+#endif
 }
 
 // MARK: - PinCornerOverlayDelegate
@@ -388,6 +484,9 @@ final class InspectorViewModel: ObservableObject {
     @Published var marks = PillMarks()
     @Published var originalAvailable = false
     @Published var originalKeptSince: String?
+    /// The Edits line is another photo's: unseen until this one's answer.
+    /// Every change of it comes with a published write.
+    var originalStale = false
     @Published var histogram = HistogramDisplayState()
     /// The one histogram setting (⌃H / View menu / toolbar): off hides this
     /// section as well as the floating overlay.
@@ -447,11 +546,15 @@ struct InspectorContent: View {
                     section("Capture", rows: model.facts.capture)
                 }
                 if let location = model.facts.location {
-                    section("Location", rows: [InspectorRow("", location)])
-                    if let coordinate = model.facts.coordinate, let url = model.url {
-                        Button(ShowInMaps.linkTitle) { ShowInMaps.open(coordinate, file: url) }
-                            .buttonStyle(.link)
-                            .controlSize(.small)
+                    section("Location", rows: [InspectorRow("", location)], hidden: model.facts.coordinate == nil)
+                    if let url = model.url {
+                        // Off, not gone, while the values are blank: the height holds.
+                        Button(ShowInMaps.linkTitle) {
+                            if let coordinate = model.facts.coordinate { ShowInMaps.open(coordinate, file: url) }
+                        }
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                        .disabled(model.facts.coordinate == nil)
                     }
                 }
                 if model.url != nil {
@@ -463,6 +566,8 @@ struct InspectorContent: View {
                         Text(since)
                             .font(.system(size: InspectorStyle.smallFontSize))
                             .foregroundStyle(.secondary)
+                            .opacity(model.originalStale ? 0 : 1)
+                            .accessibilityHidden(model.originalStale)
                         Button("Revert to Original…") { model.actions.revert() }
                             .disabled(!model.originalAvailable)
                             .controlSize(.small)
@@ -507,28 +612,12 @@ struct InspectorContent: View {
                               onRate: model.actions.rate)
             InspectorFlagToggle(isOn: model.marks.flagged) { _ in model.actions.toggleFlag() }
             header("Tags").padding(.top, 5)
-            HStack(spacing: 4) {
-                ForEach(model.marks.tags, id: \.name) { tag in
-                    HStack(spacing: 3) {
-                        Text(tag.name).font(.system(size: InspectorStyle.smallFontSize))
-                        Button { model.actions.removeTag(tag.name) } label: {
-                            Image(systemName: "xmark.circle.fill").font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove tag \(tag.name)")
-                    }
-                    .padding(.leading, 7).padding(.trailing, 4).padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.2)))
-                }
-                Button { model.actions.addTag() } label: {
-                    Image(systemName: "plus").font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.2)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add tag")
-            }
-            .background(TagsAnchorReporter(model: model))
+            InspectorTagChips(
+                chips: model.marks.tags.map { .init(name: $0.name, label: $0.name, emphasized: true) },
+                showsAdd: true, onRemove: model.actions.removeTag, onAdd: model.actions.addTag
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(InspectorAnchorReporter { model.tagsAnchor = $0 })
         }
     }
 
@@ -536,7 +625,7 @@ struct InspectorContent: View {
         InspectorSectionHeader(title)
     }
 
-    @ViewBuilder private func section(_ title: String, rows: [InspectorRow]) -> some View {
+    @ViewBuilder private func section(_ title: String, rows: [InspectorRow], hidden: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: InspectorLayout.rowGap) {
             header(title)
             ForEach(rows) { r in
@@ -559,22 +648,12 @@ struct InspectorContent: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 } else {
-                    InspectorRowView(label: r.label, value: r.value, tooltip: r.tooltip, compact: compact)
+                    InspectorRowView(label: r.label, value: r.value, tooltip: r.tooltip, compact: compact,
+                                     hidden: hidden || r.hidden)
                 }
             }
         }
     }
-}
-
-/// Hands the Tags row's AppKit view to the model (popover anchor).
-private struct TagsAnchorReporter: NSViewRepresentable {
-    let model: InspectorViewModel
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        model.tagsAnchor = view
-        return view
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// Sizes and colours of the inspector: one step up from 11 pt,

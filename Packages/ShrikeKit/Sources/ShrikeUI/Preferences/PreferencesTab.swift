@@ -23,16 +23,10 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
     case editing
     case shortcuts
     case thumbnails
-    case performance
     case externalEditors
     case advanced
 
     public var id: String { rawValue }
-
-    /// Tab order.
-    public static var allCases: [PreferencesTab] {
-        [.general, .editing, .shortcuts, .thumbnails, .externalEditors, .advanced]
-    }
 
     /// Title shown in the toolbar and used as the window title when active.
     public var title: String {
@@ -41,7 +35,6 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
         case .editing:         return "Editing"
         case .shortcuts:       return "Shortcuts"
         case .thumbnails:      return "Thumbnails"
-        case .performance:     return "Performance"
         case .externalEditors: return "External Editors"
         case .advanced:        return "Advanced"
         }
@@ -54,7 +47,6 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
         case .editing:         return "pencil"
         case .shortcuts:       return "keyboard"
         case .thumbnails:      return "square.grid.2x2"
-        case .performance:     return "speedometer"
         case .externalEditors: return "square.and.pencil"
         case .advanced:        return "wrench.and.screwdriver"
         }
@@ -97,12 +89,8 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
                 "shrike.thumbnails.sizePt",
                 "shrike.cache.diskCeilingBytes",
             ]
-        case .performance:
-            return ["shrike.viewer.maxDisplayLongEdge"]
         case .externalEditors:
-            // The registry, and the old list it imports once (else a reset
-            // would bring the old editors back on the next launch).
-            return ["shrike.editors.registry", "shrike.editors.slots"]
+            return ["shrike.editors.registry"]
         case .advanced:
             return [
                 "shrike.viewer.maxDisplayLongEdge",
@@ -149,10 +137,10 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
 
     /// Read the last-used tab from `Prefs`, falling back to `.general`.
     public static func loadSelected() -> PreferencesTab {
-        guard let raw = Prefs.selectedPreferencesTabRaw,
-              let tab = PreferencesTab(rawValue: raw)
-        else { return .general }
-        return tab == .performance ? .advanced : tab
+        guard let raw = Prefs.selectedPreferencesTabRaw else { return .general }
+        // A tab of older versions; its one setting is in Advanced now.
+        if raw == "performance" { return .advanced }
+        return PreferencesTab(rawValue: raw) ?? .general
     }
 
     /// Persist the current selection so the window opens on the same tab

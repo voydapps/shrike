@@ -27,12 +27,6 @@ enum BrowserDropRules {
         context == .withinApplication ? insideMask : outsideMask
     }
 
-    /// The drag items for `groups`, one per group.
-    @MainActor
-    static func dragItems(_ groups: [ImageGroup], source: String) -> [NSPasteboardItem] {
-        groups.map { PhotoPasteboard.dragItem(for: $0, source: source) }
-    }
-
     // MARK: Browser content
 
     /// True when the content area takes the drag: file URLs that name a

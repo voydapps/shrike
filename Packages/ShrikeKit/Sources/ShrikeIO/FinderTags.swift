@@ -23,7 +23,7 @@ import Darwin
 
 /// Finder's label colours. Raw values are the colour indices Finder
 /// stores in `_kMDItemUserTags` ("Red\n6").
-public enum FinderTagColor: Int, Sendable, CaseIterable, Codable {
+public enum FinderTagColor: Int, Sendable, CaseIterable {
     case none = 0
     case gray = 1
     case green = 2
@@ -45,7 +45,7 @@ public enum FinderTagColor: Int, Sendable, CaseIterable, Codable {
     }
 }
 
-public struct FinderTag: Sendable, Hashable, Codable {
+public struct FinderTag: Sendable, Hashable {
     public let name: String
     public let color: FinderTagColor
 

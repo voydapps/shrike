@@ -69,8 +69,10 @@ final class ColorAdjustPanel: NSView {
     private let saturationValueLabel = NSTextField(labelWithString: "0.00")
     private let hueValueLabel = NSTextField(labelWithString: "0°")
 
+#if DEBUG
     /// Test seam: Brightness, Contrast, Saturation, Hue.
     var slidersForTesting: [NSSlider] { [brightnessSlider, contrastSlider, saturationSlider, hueSlider] }
+#endif
 
     private let resetAllButton = NSButton(title: "Reset Color", target: nil, action: nil)
 
@@ -347,17 +349,18 @@ final class ColorAdjustPanel: NSView {
 
     // MARK: - Test seams
 
+#if DEBUG
     var pendingCommitForTesting: Task<Void, Never>? { idleCommitTask }
+#endif
 
+#if DEBUG
     internal var _brightnessSlider: NSSlider { brightnessSlider }
     internal var _contrastSlider:   NSSlider { contrastSlider }
     internal var _saturationSlider: NSSlider { saturationSlider }
     internal var _hueSlider:        NSSlider { hueSlider }
     internal var _hueValueLabel:    NSTextField { hueValueLabel }
     internal var _resetAllButton:   NSButton { resetAllButton }
-    internal var _brightnessValueLabel: NSTextField { brightnessValueLabel }
-    internal var _contrastValueLabel:   NSTextField { contrastValueLabel }
-    internal var _saturationValueLabel: NSTextField { saturationValueLabel }
+#endif
 }
 
 // MARK: - Centred fill

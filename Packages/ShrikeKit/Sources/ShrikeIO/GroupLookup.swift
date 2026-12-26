@@ -65,7 +65,7 @@ public struct GroupLookup: Sendable {
         let target = FolderScanner.canonicalPath(url)
         let targetLowered = target.lowercased()
         var caseOnlyMatch: Int?
-        for i in bucket.sorted() where groups.indices.contains(i) {
+        for i in bucket.coldSorted() where groups.indices.contains(i) {
             for candidate in groups[i].allURLs where candidate.lastPathComponent.lowercased() == targetName {
                 let path = FolderScanner.canonicalPath(candidate)
                 if path == target { return i }

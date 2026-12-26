@@ -71,8 +71,6 @@ final class FilmstripView: HUDSurfaceView {
     }
 
     private let spacing: CGFloat = 8
-    /// Fullscreen overlay total height (88 pt now that the pin strip is gone).
-    private static let fullscreenTotalHeight: CGFloat = 88
     /// Fullscreen cell size (72×72 pt).
     private static let fullscreenCellSize: CGFloat = 72
     /// Fullscreen content-area top/bottom insets. 88 total − 72 cell − 8 top
@@ -143,6 +141,7 @@ final class FilmstripView: HUDSurfaceView {
         return PhotoPasteboard.dragItem(for: group, source: dragSourceID)
     }
 
+#if DEBUG
     /// Test seam: the marks the cell at `globalIndex` draws.
     func cellMarksForTesting(_ globalIndex: Int) -> (rating: Int, flagged: Bool, flagDrawn: Bool, starsDrawn: Bool)? {
         guard let cell = cellsByIndex[globalIndex] else { return nil }
@@ -156,6 +155,7 @@ final class FilmstripView: HUDSurfaceView {
 
     /// Test seam: the cell view drawn for `globalIndex`, if it is built.
     func cellViewForTesting(_ globalIndex: Int) -> NSView? { cellsByIndex[globalIndex] }
+#endif
 
     /// Re-reads `marksProvider` for every live cell.
     func refreshMarks() {
@@ -397,8 +397,10 @@ final class FilmstripView: HUDSurfaceView {
         ])
     }
 
+#if DEBUG
     /// Test seam — the thumbnail scroller's frame in strip coordinates.
     internal var scrollerFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return scrollView.frame }
+#endif
 
     // MARK: - Public API
 
@@ -422,12 +424,24 @@ final class FilmstripView: HUDSurfaceView {
         var asked = 0
         for cell in cellsByIndex.values {
             guard let file = cell.source as? FileImageSource, GroupList.canonical(file.url) == target else { continue }
-            cell.requestThumbnail(services: services, fallbackFor: cell.source, maxPixelSize: pixelSize)
+            cell.requestThumbnail(services: services, fallbackFor: file, maxPixelSize: pixelSize)
             asked += 1
         }
         return asked
     }
 
+    /// The cells whose file has another content than their picture was made of ask
+    /// again. The cell knows it: the cache may have the new thumbnail already, from
+    /// another window. A rating or a tag is no other content.
+    func reloadChangedThumbnails(services: ShrikeServices) async {
+        for cell in cellsByIndex.values {
+            guard let url = (cell.source as? FileImageSource)?.url,
+                  let now = await RealFile.read(url).stamp, now != cell.madeOf else { continue }
+            reloadThumbnail(for: url, services: services)
+        }
+    }
+
+#if DEBUG
     /// Test seam: the aspect and frame of the cell showing `url`.
     func cellAspectForTesting(url: URL) -> (aspect: CGFloat, frame: CGRect)? {
         let target = GroupList.canonical(url)
@@ -439,6 +453,20 @@ final class FilmstripView: HUDSurfaceView {
         }
         return nil
     }
+
+    /// Test seam: waits until every cell's request has ended.
+    func waitForThumbnailsForTesting() async {
+        for cell in cellsByIndex.values { await cell.thumbnailTask?.value }
+    }
+
+    func cellStampForTesting(url: URL) -> FileContentStamp? {
+        (cellViewForTesting(url: url) as? ThumbCell)?.madeOf
+    }
+
+    func cellViewForTesting(url: URL) -> NSView? {
+        cellsByIndex.values.first { ($0.source as? FileImageSource)?.url == url }
+    }
+#endif
 
     func updateNeighbors(
         _ neighbors: [(idx: Int, source: any ImageSource)],
@@ -793,6 +821,7 @@ final class FilmstripView: HUDSurfaceView {
         clearHover()
     }
 
+#if DEBUG
     /// Test seams.
     internal var hoveredGlobalIndexForTesting: Int? { hoveredGlobalIndex }
     internal func hoverLookForTesting(_ cell: NSView)
@@ -809,7 +838,6 @@ final class FilmstripView: HUDSurfaceView {
     internal func rightClickMenuForTesting(_ globalIndex: Int) -> NSMenu? {
         cellsByIndex[globalIndex]?.menuAfterSelectingCell()
     }
-    internal func cellToolTipForTesting(_ cell: NSView) -> String? { cell.toolTip }
     /// Scrolls the strip sideways by `dx` points (clip-view bounds change).
     internal func scrollForTesting(by dx: CGFloat) {
         let clip = scrollView.contentView
@@ -817,9 +845,11 @@ final class FilmstripView: HUDSurfaceView {
         scrollView.reflectScrolledClipView(clip)
     }
     internal func dragBeganOnCellForTesting(_ globalIndex: Int) { cellsByIndex[globalIndex]?.onDragBegan?() }
+#endif
 
     // MARK: - Test seams
 
+#if DEBUG
     /// Test seam — returns the ordered list of global indices currently
     /// in the strip.
     internal func globalIndicesForTesting() -> [Int] {
@@ -922,7 +952,9 @@ final class FilmstripView: HUDSurfaceView {
     /// panel (no reserved strip), so overlap checks run against
     /// `pinOverlayForTesting.frame`.
     internal var contentViewForTesting: NSView { scrollView }
+#endif
 
+#if DEBUG
     /// Test seam — inject a mock thumbnail pipeline so unit tests can
     /// observe the `maxPixelSize` value threaded into a cell's request
     /// without actually hitting disk or the real `ThumbnailCache`.
@@ -930,7 +962,9 @@ final class FilmstripView: HUDSurfaceView {
         get { ThumbCell.testingSink }
         set { ThumbCell.testingSink = newValue }
     }
+#endif
 
+#if DEBUG
     /// Test seam — observe aspect updates applied to any cell. Primarily
     /// used by `FilmstripThumbAspectFromImageTests` to assert that the
     /// thumbnail-load path (not the separate header probe) is the one
@@ -939,7 +973,9 @@ final class FilmstripView: HUDSurfaceView {
         get { ThumbCell.aspectAppliedSink }
         set { ThumbCell.aspectAppliedSink = newValue }
     }
+#endif
 
+#if DEBUG
     /// Test seam — simulate a thumbnail arriving for a specific cell,
     /// which exercises the aspect-from-image path without a real decode.
     internal func simulateThumbnailDeliveredForTesting(globalIndex: Int, pixelWidth: Int, pixelHeight: Int) {
@@ -960,6 +996,7 @@ final class FilmstripView: HUDSurfaceView {
     ) async -> CGImage? {
         await ThumbCell.fallbackThumbnail(url: url, maxPixelSize: maxPixelSize, decode: decode)
     }
+#endif
 }
 
 /// NSScrollView subclass that forwards scrollWheel to the filmstrip's
@@ -1007,7 +1044,9 @@ private final class ThumbCell: NSView, NSDraggingSource {
     private let highlight = NSView()
     /// The running thumbnail request; cancelled when the cell leaves the
     /// strip, so a queued decode for a photo nobody sees any more is dropped.
-    private var thumbnailTask: Task<Void, Never>?
+    private(set) var thumbnailTask: Task<Void, Never>?
+    /// The file as it was when the picture was asked for.
+    private(set) var madeOf: FileContentStamp?
 
     func cancelThumbnail() {
         thumbnailTask?.cancel()
@@ -1026,10 +1065,12 @@ private final class ThumbCell: NSView, NSDraggingSource {
         flagView.isHidden = !flagged
     }
 
+#if DEBUG
     var flagDrawnForTesting: Bool {
         !flagView.isHidden && flagView.image != nil && flagView.frame.width > 0 && flagView.superview === self
     }
     var starsDrawnForTesting: Bool { !starsLabel.isHidden && !starsLabel.stringValue.isEmpty }
+#endif
 
     private var widthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
@@ -1104,6 +1145,7 @@ private final class ThumbCell: NSView, NSDraggingSource {
         StripHoverLook.fade(veil, visible: showsHover, animated: animated)
     }
 
+#if DEBUG
     /// Test seam: what the hover draws now (target state).
     var hoverLookForTesting: (ringWidth: CGFloat, ringColor: CGColor?, ringOpacity: Float, overlayAlpha: CGFloat) {
         let veil = hoverOverlay.layer
@@ -1114,6 +1156,7 @@ private final class ThumbCell: NSView, NSDraggingSource {
 
     /// Test seam: the fade running on the ring, if any.
     var hoverFadeForTesting: CAAnimation? { hoverRing.layer?.animation(forKey: "shrike.stripHover") }
+#endif
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
@@ -1143,10 +1186,10 @@ private final class ThumbCell: NSView, NSDraggingSource {
         needsDisplay = true
     }
 
-    /// Test seam: the ring colour as drawn.
-    var highlightColorForTesting: CGColor? { highlight.layer?.borderColor }
+#if DEBUG
     /// Test seam: the ring width as drawn.
     var highlightWidthForTesting: CGFloat { highlight.layer?.borderWidth ?? 0 }
+#endif
 
     init(globalIndex: Int, source: any ImageSource) {
         self.globalIndex = globalIndex
@@ -1306,9 +1349,11 @@ private final class ThumbCell: NSView, NSDraggingSource {
         updateWidthConstraint()
     }
 
+#if DEBUG
     fileprivate func applyAspectFromDeliveredThumbForTesting(width: Int, height: Int) {
         applyAspectFromThumb(width: width, height: height)
     }
+#endif
 
     private func updateWidthConstraint() {
         let rawWidth = heightPt * aspect
@@ -1360,12 +1405,14 @@ private final class ThumbCell: NSView, NSDraggingSource {
         Self.aspectCacheHook?(globalIndex, a)
     }
 
+#if DEBUG
     /// Thumbnail-delivery path — authoritative. Takes pixel dimensions
     /// from the decoded `CGImage` (which has already had EXIF orientation
     /// transforms applied by `kCGImageSourceCreateThumbnailWithTransform`)
     /// and settles the cell's aspect ratio. Subsequent header-probe
     /// results are ignored once this has run.
     var aspectForTesting: CGFloat { aspect }
+#endif
 
     private func applyAspectFromThumb(width: Int, height: Int) {
         guard width > 0, height > 0 else { return }
@@ -1391,39 +1438,40 @@ private final class ThumbCell: NSView, NSDraggingSource {
         }
 
         let cache = services.thumbnailCache
-        let src = source
         let targetSize = maxPixelSize
         thumbnailTask?.cancel()
         thumbnailTask = Task { [weak self] in
+            var src = source
+            if let url = (source as? FileImageSource)?.url {
+                self?.madeOf = await RealFile.read(url).stamp
+                // A new URL: the old one remembers the date and size that the file had.
+                src = FileImageSource(url: URL(fileURLWithPath: url.path, isDirectory: false))
+            }
             if let thumb = try? await cache.thumbnail(for: src, maxPixelSize: targetSize) {
-                let w = thumb.width
-                let h = thumb.height
-                await MainActor.run {
-                    // Issue #9: derive cell aspect from the delivered
-                    // thumbnail's own dimensions — no second header read
-                    // race, and the CGImage has already had any EXIF
-                    // orientation transform baked in by
-                    // `kCGImageSourceCreateThumbnailWithTransform`.
-                    self?.applyAspectFromThumb(width: w, height: h)
-                    // Unpin the NSImage representation size so Retina
-                    // renders at the CGImage's native resolution.
-                    self?.imageView.image = NSImage(cgImage: thumb, size: .zero)
-                }
+                self?.show(thumb)
                 return
             }
             // Cancelled (the cell left the strip): no second, uncached read.
             if Task.isCancelled { return }
             if let file = src as? FileImageSource,
                let thumb = await Self.fallbackThumbnail(url: file.url, maxPixelSize: targetSize) {
-                let w = thumb.width
-                let h = thumb.height
-                await MainActor.run {
-                    self?.applyAspectFromThumb(width: w, height: h)
-                    self?.imageView.image = NSImage(cgImage: thumb, size: .zero)
-                }
+                self?.show(thumb)
             } else if !Task.isCancelled {
-                await MainActor.run { self?.showUnreadable() }
+                self?.showUnreadable()
             }
+        }
+    }
+
+    private func show(_ thumb: CGImage) {
+        // The delivered picture is already turned: its ratio is the cell's.
+        applyAspectFromThumb(width: thumb.width, height: thumb.height)
+        // Size zero: Retina draws at the CGImage's own resolution.
+        imageView.image = NSImage(cgImage: thumb, size: .zero)
+        // A half-copied file can be complete by now.
+        if isUnreadable {
+            isUnreadable = false
+            brokenView.isHidden = true
+            toolTip = (source as? FileImageSource)?.url.lastPathComponent
         }
     }
 
@@ -1449,7 +1497,8 @@ private final class ThumbCell: NSView, NSDraggingSource {
                                        isPair: false, failed: isUnreadable)
     }
 
-    var brokenGlyphShownForTesting: Bool { !brokenView.isHidden }
+#if DEBUG
+#endif
 
     /// The uncached read, off the main thread (a large TIFF/PNG takes
     /// hundreds of ms). `decode` is a seam for tests.
@@ -1530,6 +1579,7 @@ private nonisolated func normalisedOrientation(_ o: CGImagePropertyOrientation) 
     UInt32(o.rawValue)
 }
 
+#if DEBUG
 /// Placeholder source used by `injectCellForTesting` — produces no pixels
 /// and never resolves properties (aspect stays at the injected override).
 private struct SyntheticPlaceholderSource: ImageSource {
@@ -1549,6 +1599,7 @@ private struct SyntheticPlaceholderSource: ImageSource {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
+#endif
 
 // MARK: - PinCornerOverlayDelegate
 

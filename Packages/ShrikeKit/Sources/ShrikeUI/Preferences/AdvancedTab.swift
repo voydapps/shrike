@@ -18,10 +18,14 @@ struct AdvancedTab: View {
     static let configurationLabel = "All settings"
     static let configurationDetail = "Every setting goes back to how it was at install. Restart Shrike to finish."
     static let versionLabel = "Version"
+    /// Preview sizes offered, in pixels on the long edge.
+    static let longEdgeOptions: [Int] = [2048, 3072, 4096, 6144, 8192]
+#if DEBUG
     /// (leading label, has a trailing control) per row of the last two sections.
     static let rowLabelsForTesting: [(label: String, hasControl: Bool)] = [
         (configurationLabel, true), (versionLabel, false),
     ]
+#endif
 
     private var versionString: String {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -34,7 +38,7 @@ struct AdvancedTab: View {
         Form {
             Section("Performance") {
                 Picker("Browsing preview resolution", selection: store.maxDisplayLongEdge) {
-                    ForEach(SettingsChoices.including(store.maxDisplayLongEdge.wrappedValue, in: PerformanceTab.longEdgeOptions), id: \.self) { px in
+                    ForEach(SettingsChoices.including(store.maxDisplayLongEdge.wrappedValue, in: Self.longEdgeOptions), id: \.self) { px in
                         Text(verbatim: "\(px) px").tag(px)
                     }
                 }

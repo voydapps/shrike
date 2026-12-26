@@ -38,10 +38,11 @@ final class TemporaryFilesTests: XCTestCase {
         let folder = try tmp.dir("cam")
         let id = UUID().uuidString
         let oldCopies = [".IMG_1.jpg.shrikerotate.\(id)", ".IMG_1.jpg.shrikerestore.\(id)",
-                         ".IMG_1.jpg.shriketransfer.\(id)", ".IMG_1.shrikeedit.\(id).jpg.tmp"]
+                         ".IMG_1.jpg.shriketransfer.\(id)", ".Holiday.pdf.shrikesheet.\(id)", ".IMG_1.shrikeedit.\(id).jpg.tmp"]
         let keepers = [".shrike-rename-\(id)-IMG_2.jpg",            // the only copy mid-rename
                        "IMG_3 shrike-tmp-ABCD1234.jpg",              // Batch's moved-aside photo
                        ".notes.shrikerotate.not-a-uuid",             // looks similar, is not ours
+                       ".Holiday.pdf.\(id).tmp",                      // no name of ours in it: could be anyone's
                        "IMG_1.jpg", ".hidden-photo.jpg"]
         let fresh = ".IMG_9.jpg.shriketransfer.\(UUID().uuidString)"   // young: kept by testACopyThat… below
         for name in oldCopies + keepers + [fresh] {
@@ -80,9 +81,9 @@ final class TemporaryFilesTests: XCTestCase {
 
     func testNameRules() {
         let id = UUID().uuidString
-        XCTAssertTrue(TemporaryFileSweeper.isCopyTemp(".a.b.jpg.shrikerotate.\(id)"))
-        XCTAssertFalse(TemporaryFileSweeper.isCopyTemp("a.jpg.shrikerotate.\(id)"), "must be hidden")
-        XCTAssertFalse(TemporaryFileSweeper.isCopyTemp(".shrike-rename-\(id)-a.jpg"))
+        XCTAssertTrue(TemporaryFileSweeper.isOwn(".a.b.jpg.shrikerotate.\(id)"))
+        XCTAssertFalse(TemporaryFileSweeper.isOwn("a.jpg.shrikerotate.\(id)"), "must be hidden")
+        XCTAssertFalse(TemporaryFileSweeper.isOwn(".shrike-rename-\(id)-a.jpg"))
     }
 
     // MARK: Journal

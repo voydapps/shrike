@@ -266,10 +266,12 @@ public final class FolderTreeDataSource {
         return BrowserNaturalSort.sorted(folderURLs) { $0.lastPathComponent }
     }
 
+#if DEBUG
     /// Same, with an unreadable folder reported as "no subfolders".
     public nonisolated static func listSubfolders(of folder: URL, showHidden: Bool) -> [URL] {
         (try? readSubfolders(of: folder, showHidden: showHidden)) ?? []
     }
+#endif
 
     /// True while `node`'s children are being read.
     public func isLoading(_ node: FolderTreeNode) -> Bool {

@@ -26,7 +26,7 @@ import QuartzCore
 import os
 
 /// How the image lays out inside the view when zoom is implicit.
-public enum ContentMode: Sendable, Hashable {
+public enum ContentMode: Sendable, Equatable {
     case bestFit          // scale down to fit, never upscale
     case actualSize       // 1:1 pixel mapping (`zoom == 1.0`)
     case fitWidth
@@ -106,10 +106,12 @@ public final class MetalImageView: NSView {
             }
             imageIsLazy = pendingImageIsLazy
             imageResourceLease = image.map { pendingImageLease ?? resources.retain(image: $0, owner: resourceOwner, category: .displayCache, isLazy: imageIsLazy) }
+            #if DEBUG
             if recordsImageAssignmentsForTesting, let image {
                 imageAssignmentLogForTesting.append((image, sourceID, placeholderAssignmentInProgress, swappingResolution,
                                                      Array(Thread.callStackSymbols.prefix(14))))
             }
+            #endif
             if !placeholderAssignmentInProgress {
                 isCurrentImagePlaceholder = false
             }
@@ -252,7 +254,9 @@ public final class MetalImageView: NSView {
         lastDragPoint = nil
         dragStartPoint = nil
         windowStripActionHandler = nil
+        #if DEBUG
         imageAssignmentLogForTesting.removeAll(keepingCapacity: false)
+        #endif
         NotificationCenter.default.removeObserver(self)
         // Release both owners: NSView's public backing and our configured layer.
         // No final drawable is acquired or presented here.
@@ -271,19 +275,23 @@ public final class MetalImageView: NSView {
         case submitted
     }
     internal private(set) var releasedCanvasOutcomeForTesting: ReleasedCanvasOutcome = .notRequested
+#if DEBUG
     internal private(set) var releasedCanvasAcquisitionAttemptsForTesting = 0
     internal private(set) var releasedCanvasAcquisitionsForTesting = 0
     internal private(set) var releasedCanvasSubmissionsForTesting = 0
     internal private(set) var releasedCanvasTextureSizeForTesting: CGSize?
     internal private(set) var releasedCanvasClearColorForTesting: SIMD4<Double>?
+#endif
     /// Narrow failure seam: take the same nil-drawable branch without attempting
     /// an unavailable surface. Never substitutes a texture or a rendering path.
     internal var failsReleasedCanvasAcquisitionForTesting = false
 
     private func presentReleasedCanvas() {
         guard !isPermanentlyDisposed, let metalLayer else { return }
+        #if DEBUG
         releasedCanvasTextureSizeForTesting = nil
         releasedCanvasClearColorForTesting = nil
+        #endif
         // Closed/detached canvases need no presentation. Their owner releases
         // the backing layer; a live empty canvas must replace its old surface.
         guard window?.isVisible == true, !isHiddenOrHasHiddenAncestor else {
@@ -296,15 +304,21 @@ public final class MetalImageView: NSView {
         }
         // One acquisition, with CAMetalLayer's normal drawable timeout. Never
         // retry or clear a full-size fallback if its pool cannot supply 1 × 1.
+        #if DEBUG
         releasedCanvasAcquisitionAttemptsForTesting &+= 1
+        #endif
         guard !failsReleasedCanvasAcquisitionForTesting, let drawable = metalLayer.nextDrawable() else {
             releasedCanvasOutcomeForTesting = .drawableUnavailable
             ShrikeSignposts.navigation.event("releaseEmptyFrameUnavailable")
             return
         }
+        #if DEBUG
         releasedCanvasAcquisitionsForTesting &+= 1
+        #endif
         let texture = drawable.texture
+        #if DEBUG
         releasedCanvasTextureSizeForTesting = CGSize(width: texture.width, height: texture.height)
+        #endif
         guard texture.width == 1, texture.height == 1 else {
             releasedCanvasOutcomeForTesting = .unexpectedDrawableSize(width: texture.width, height: texture.height)
             ShrikeSignposts.navigation.event("releaseEmptyFrameWrongSize")
@@ -322,18 +336,24 @@ public final class MetalImageView: NSView {
         }
         encoder.label = "Shrike opaque empty canvas"
         encoder.endEncoding() // Clear only: no shader, image, quad or launch/teaching callback.
+        #if DEBUG
         releasedCanvasClearColorForTesting = SIMD4<Double>(0, 0, 0, 1)
+        #endif
         // Commit on the photo queue before returning: prior photo → tiny blank
         // → any fresh Undo photo. No delayed callback can erase the new photo.
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        #if DEBUG
         releasedCanvasSubmissionsForTesting &+= 1
+        #endif
         releasedCanvasOutcomeForTesting = .submitted
         ShrikeSignposts.navigation.event("releaseEmptyFrameSubmitted", "1x1 opaque black")
     }
 
+#if DEBUG
     /// Test seam: true while a texture is on screen.
     internal var hasTextureForTesting: Bool { currentDisplay != nil }
+#endif
     /// A photo (not a low-resolution stand-in) is on the canvas.
     public var showsPhotoNotStandIn: Bool { currentDisplay != nil && !isCurrentImagePlaceholder }
 
@@ -343,14 +363,18 @@ public final class MetalImageView: NSView {
 
     /// Test seam: how many textures this view built itself on the main
     /// thread (fallback path), as opposed to using a prepared one.
+#if DEBUG
     internal private(set) var mainThreadUploadCountForTesting = 0
+#endif
 
+#if DEBUG
     /// Test seam: the encoding of the texture on screen.
     internal var currentEncodingForTesting: DisplayTextureEncoding? { currentDisplay?.encoding }
 
     /// Test seam: the drawable pixel format in use.
     internal var layerPixelFormatForTesting: MTLPixelFormat { metalLayer?.pixelFormat ?? .invalid }
     internal var maximumDrawableCountForTesting: Int { metalLayer?.maximumDrawableCount ?? 0 }
+#endif
 
     /// Test seam: forces Reduce Motion on or off (nil = the system
     /// setting). The one shared source (`ReduceMotion`).
@@ -371,13 +395,16 @@ public final class MetalImageView: NSView {
     /// A pinch released below Fit goes back to Fit (`motion.quick`).
     public static let pinchReleaseDuration: TimeInterval = 0.12
 
+#if DEBUG
     /// Test seam: the zoom and pan the next frame draws while a zoom step
     /// or a pinch release animates (nil when none runs).
     internal var zoomPresentationForTesting: (pixelScale: Double, pan: CGPoint)? {
         zoomPresentation.map { ($0.pixelScale, $0.pan) }
     }
+#endif
     /// Test seam: the duration of the last zoom animation started.
     internal private(set) var lastZoomAnimationDurationForTesting: TimeInterval?
+#if DEBUG
     /// Test seam: lands a running zoom animation on its end state.
     internal func finishZoomAnimationForTesting() { finishZoomAnimation() }
     /// Test seam: a swipe stand-in texture caps Fit at this logical size.
@@ -409,6 +436,7 @@ public final class MetalImageView: NSView {
 
     /// Test seam: double-click / smart zoom at a view point.
     internal func toggleZoomForTesting(at point: CGPoint) { toggleZoom(at: point) }
+#endif
 
     /// Test seam: replaces `trackSwipeEvent` (tests script the handler).
     internal var swipeTrackerForTesting: ((NSEvent) -> Void)?
@@ -488,6 +516,16 @@ public final class MetalImageView: NSView {
     /// texture is full size.
     public var sourcePixelSize: CGSize?
 
+    /// `sourcePixelSize`, or, when nobody set it (the edit canvas), the real
+    /// size of a photo whose texture had to be scaled down to the GPU's
+    /// limit. Without this "100 %" would be computed from the smaller texture.
+    private var knownSourceSize: CGSize? {
+        if let sourcePixelSize { return sourcePixelSize }
+        guard let display = currentDisplay,
+              max(display.sourceWidth, display.sourceHeight) > DisplayTextureFactory.maxTextureEdge else { return nil }
+        return CGSize(width: display.sourceWidth, height: display.sourceHeight)
+    }
+
     // MARK: Pixel scale
 
     /// Screen pixels per image pixel for one unit of `zoom`
@@ -495,7 +533,7 @@ public final class MetalImageView: NSView {
     private var pixelsPerZoomUnit: Double {
         let backing = Double(window?.backingScaleFactor ?? metalLayer?.contentsScale ?? 1)
         guard let texture = currentTexture,
-              let src = sourcePixelSize, src.width > 0, src.height > 0 else {
+              let src = knownSourceSize, src.width > 0, src.height > 0 else {
             return backing
         }
         let texLong = Double(max(texture.width, texture.height))
@@ -538,7 +576,8 @@ public final class MetalImageView: NSView {
               src.width > 0, src.height > 0 else { return false }
         let texLong = Double(max(t.width, t.height))
         let srcLong = Double(max(src.width, src.height))
-        guard texLong + 1 < srcLong, !isAtFit else { return false }
+        // As sharp as the GPU allows is sharp enough: no larger texture exists.
+        guard texLong + 1 < min(srcLong, Double(DisplayTextureFactory.maxTextureEdge)), !isAtFit else { return false }
         let backing = Double(window?.backingScaleFactor ?? metalLayer?.contentsScale ?? 1)
         return zoomLevel * backing > 1.0 + 1e-3
     }
@@ -972,7 +1011,7 @@ public final class MetalImageView: NSView {
         // aspect ratio for the canvas geometry so swapping to the full
         // decode cannot change the visible rectangle by those rounding
         // pixels. The current texture's long edge still sets the scale.
-        if let source = sourcePixelSize, source.width > 0, source.height > 0 {
+        if let source = knownSourceSize, source.width > 0, source.height > 0 {
             let sourceSize = Int(rotationDegrees) % 180 == 0
                 ? source
                 : CGSize(width: source.height, height: source.width)
@@ -1248,6 +1287,7 @@ public final class MetalImageView: NSView {
 
     // MARK: - Test seams
 
+#if DEBUG
     /// Test seam: when true, every image handed to the view (full or
     /// placeholder) is appended to `imageAssignmentLogForTesting`. The
     /// full-screen regression test asserts that a mode flip + resize
@@ -1256,7 +1296,9 @@ public final class MetalImageView: NSView {
     internal var imageAssignmentLogForTesting: [
         (image: CGImage, sourceID: String?, isPlaceholder: Bool, isResolutionSwap: Bool, callStack: [String])
     ] = []
+#endif
 
+#if DEBUG
     /// Exposed for tests only — the Metal layer's current frame in the
     /// view's coordinate space. Regression tests for fullscreen-exit
     /// assert this tracks `bounds` after the transition so a stale
@@ -1305,6 +1347,7 @@ public final class MetalImageView: NSView {
         return nil
         #endif
     }
+#endif
     #if DEBUG
     private var lastUploadedSample: SIMD4<Float>?
     #endif
@@ -1357,7 +1400,9 @@ public final class MetalImageView: NSView {
                 )
                 return
             }
+            #if DEBUG
             mainThreadUploadCountForTesting += 1
+            #endif
             display = made
         }
 
@@ -1641,9 +1686,13 @@ public final class MetalImageView: NSView {
 
     /// Frames actually drawn (tests).
     private var framesDrawn = 0
+#if DEBUG
     internal var framesDrawnForTesting: Int { framesDrawn }
+#endif
+#if DEBUG
     internal private(set) var frameSubmissionsForTesting = 0
     internal private(set) var lastSubmittedDrawableSizeForTesting: CGSize?
+#endif
 
     /// (launch): a redraw request no longer draws at once. All
     /// requests in one run-loop turn make ONE frame, drawn later in the
@@ -1669,6 +1718,10 @@ public final class MetalImageView: NSView {
         CFRunLoopWakeUp(runLoop)
     }
 
+    /// A layer that has just come on the screen can lose a frame, and nothing else
+    /// would draw the photo: the canvas stayed black.
+    @objc private func drawAgain() { needsDisplay = true }
+
     @discardableResult
     private func drawFrame(synchronous: Bool = false) -> Bool {
         guard !isPermanentlyDisposed, !drawableWasReleased, !skipsFramesForTesting, let metalLayer,
@@ -1690,7 +1743,8 @@ public final class MetalImageView: NSView {
         rpd.colorAttachments[0].texture = drawable.texture
         rpd.colorAttachments[0].loadAction = .clear
         rpd.colorAttachments[0].storeAction = .store
-        rpd.colorAttachments[0].clearColor = clearColorForDraw()
+        let canvas = clearColorForDraw()
+        rpd.colorAttachments[0].clearColor = canvas
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else {
             return false
@@ -1705,8 +1759,8 @@ public final class MetalImageView: NSView {
             encoder.setVertexBuffer(quadBuffer, offset: 0, index: 0)
             encoder.setFragmentSamplerState(pipelines.sampler, index: 0)
             if let display = currentDisplay, swipeFade < 1 {
-                encodeQuad(encoder, display: display, transform: clipSpaceTransform(),
-                           alpha: Float(1 - swipeFade))
+                Self.encodeQuad(encoder, display: display, transform: clipSpaceTransform(),
+                                alpha: Float(1 - swipeFade), canvas: canvas, frame: drawable.texture.pixelFormat)
             }
             // The neighbour page, in the same render pass
             // (sliding, or cross-fading in place under Reduce Motion).
@@ -1718,8 +1772,9 @@ public final class MetalImageView: NSView {
                     viewSize: bounds.size, zoom: zoom,
                     pan: CGPoint(x: rect.midX - bounds.midX, y: rect.midY - bounds.midY),
                     rotationDegrees: 0, flippedH: false, flippedV: false)
-                encodeQuad(encoder, display: n, transform: transform,
-                           alpha: Float(swipeFade > 0 ? swipeFade : 1))
+                Self.encodeQuad(encoder, display: n, transform: transform,
+                                alpha: Float(swipeFade > 0 ? swipeFade : 1), canvas: canvas,
+                                frame: drawable.texture.pixelFormat)
             }
         }
         encoder.endEncoding()
@@ -1743,10 +1798,13 @@ public final class MetalImageView: NSView {
                     if first { NotificationCenter.default.post(name: Notification.Name("shrike.firstPlaceholderPresented"), object: nil, userInfo: ["presentedUptime": ProcessInfo.processInfo.systemUptime]) }
                 }
             } else {
-                drawable.addPresentedHandler { [weak self, presentationIsLive] _ in
+                drawable.addPresentedHandler { [weak self, presentationIsLive] drawable in
                     guard presentationIsLive.withLock({ $0 }) else { return }
+                    let isLost = drawable.presentedTime == 0
                     Task { @MainActor [weak self] in
-                        guard let self, !self.isPermanentlyDisposed, !self.firstPhotoPresented else { return }
+                        guard let self, !self.isPermanentlyDisposed else { return }
+                        if isLost { self.perform(#selector(self.drawAgain), with: nil, afterDelay: 0.1) }
+                        guard !self.firstPhotoPresented else { return }
                         self.firstPhotoPresented = true; self.onFirstImagePresented?()
                     }
                     ShrikeSignposts.navigation.event("imageFrame", info)
@@ -1778,8 +1836,10 @@ public final class MetalImageView: NSView {
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }
+        #if DEBUG
         frameSubmissionsForTesting &+= 1
         lastSubmittedDrawableSizeForTesting = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+        #endif
         return true
     }
 
@@ -1821,17 +1881,25 @@ public final class MetalImageView: NSView {
     }
 
     /// Fragment uniforms; layout matches `FragUniforms` in the shader
-    /// (float3x3 = 48 bytes, then the alpha; 64 bytes with padding).
+    /// (float3x3 = 48 bytes, float4, float, two uints; 80 bytes with padding).
     private struct QuadFragmentUniforms {
         var toP3: simd_float3x3
+        var canvas: SIMD4<Float>
         var alpha: Float
+        var gammaPremultiplied: UInt32
+        var clamps: UInt32
     }
 
-    /// One textured quad. `alpha` multiplies the photo's own alpha (the
-    /// pipeline blends source-over), for the Reduce Motion cross-fade.
-    private func encodeQuad(_ encoder: any MTLRenderCommandEncoder, display: DisplayTexture,
-                            transform: simd_float4x4, alpha: Float) {
-        var uniforms = QuadFragmentUniforms(toP3: display.toLinearP3, alpha: alpha)
+    /// One textured quad. The photo's transparent parts show `canvas` (the
+    /// frame's clear colour, linear Display P3); `alpha` fades the whole
+    /// quad, for the Reduce Motion cross-fade. `frame`: what is drawn into.
+    nonisolated static func encodeQuad(_ encoder: any MTLRenderCommandEncoder, display: DisplayTexture,
+                                       transform: simd_float4x4, alpha: Float, canvas: MTLClearColor,
+                                       frame: MTLPixelFormat) {
+        var uniforms = QuadFragmentUniforms(
+            toP3: display.toLinearP3,
+            canvas: SIMD4<Float>(Float(canvas.red), Float(canvas.green), Float(canvas.blue), 1),
+            alpha: alpha, gammaPremultiplied: display.encoding.isEightBit ? 1 : 0, clamps: frame == .rgba16Float ? 0 : 1)
         withUnsafeBytes(of: &uniforms) { raw in
             guard let base = raw.baseAddress else { return }
             encoder.setFragmentBytes(base, length: MemoryLayout<QuadFragmentUniforms>.stride, index: 0)
@@ -1842,6 +1910,7 @@ public final class MetalImageView: NSView {
             encoder.setVertexBytes(base, length: MemoryLayout<simd_float4x4>.size, index: 1)
         }
         encoder.setFragmentTexture(display.texture, index: 0)
+        encoder.setFragmentTexture(display.storage, index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
 
@@ -2369,6 +2438,7 @@ public final class MetalImageView: NSView {
     /// Test seam: what the last completed swipe left on screen.
     internal private(set) var lastSwipeHandOverForTesting: SwipeHandOver?
 
+#if DEBUG
     /// Test seam: the texture on screen (identity checks).
     internal var currentDisplayForTesting: DisplayTexture? { currentDisplay }
 
@@ -2391,6 +2461,7 @@ public final class MetalImageView: NSView {
         guard let state = swipe else { return (current, nil) }
         return (current, neighbourRect(state))
     }
+#endif
 
     /// The neighbour's Fit rect moved by `offset ± S` (on its own Fit
     /// rect, unmoved, when cross-fading). Same Fit rule as the current
@@ -2484,7 +2555,7 @@ public final class MetalImageView: NSView {
             step(min(1, frame / duration))
             needsDisplay = true
         }
-        zoomAnimationTimer = ActiveAnimationClock(view: self) { [weak self] now in
+        zoomAnimationTimer = ActiveAnimationClock { [weak self] now in
             guard let self, !self.isPermanentlyDisposed else { return false }
             let t = min(1, (now - start) / duration)
             if t >= 1 { self.finishZoomAnimation(); return false }
@@ -2570,9 +2641,6 @@ public final class MetalImageView: NSView {
 
     // Provide a bitmap snapshot for the loupe without coupling to the raw
     // texture storage. Returns the raw backing CGImage — the loupe crops.
-    public func snapshotCGImage() -> CGImage? {
-        image
-    }
 }
 
 // MARK: - NSDraggingSource

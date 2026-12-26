@@ -359,6 +359,7 @@ public final class ThumbnailItem: NSCollectionViewItem {
         StripHoverLook.fade(veil, visible: showsHover, animated: animated)
     }
 
+#if DEBUG
     /// Test seam: the name capsule's frame in the cell's own coordinates.
     var nameCapsuleFrameForTesting: NSRect {
         view.layoutSubtreeIfNeeded()
@@ -371,6 +372,7 @@ public final class ThumbnailItem: NSCollectionViewItem {
         let alpha = (veil?.opacity ?? 0) > 0 ? (veil?.backgroundColor?.alpha ?? 0) : 0
         return (hoverRing.layer?.borderWidth ?? 0, hoverRing.layer?.opacity ?? 0, alpha)
     }
+#endif
 
     // MARK: - Configure
 
@@ -445,12 +447,14 @@ public final class ThumbnailItem: NSCollectionViewItem {
         layer.add(fade, forKey: Self.fadeInKey)
     }
 
+#if DEBUG
     /// Test seam: the thumbnail layer's fade-in, if one runs.
     var hasThumbnailForTesting: Bool { thumbnailView.image != nil }
 
     var thumbnailFadeForTesting: CABasicAnimation? {
         thumbnailView.layer?.animation(forKey: Self.fadeInKey) as? CABasicAnimation
     }
+#endif
 
     public func cancelLoad() {
         loadTask?.cancel()
@@ -510,26 +514,19 @@ public final class ThumbnailItem: NSCollectionViewItem {
 
     @objc private func rawChipTapped(_ sender: Any?) { onRAWChip?() }
 
+#if DEBUG
     /// Test seams: the clickable chip.
     var rawChipButtonForTesting: NSButton { rawChipButton }
     var editedChipForTesting: NSImageView { pencilView }
-    var rawChipViewForTesting: NSImageView { rawChipView }
 
     /// Test seam: what the cell shows now.
     var badgeStateForTesting: (flag: Bool, stars: String, raw: Bool, live: Bool, pencil: Bool, dots: Bool) {
         (!flagView.isHidden, starsLabel.isHidden ? "" : starsLabel.stringValue,
          !rawChipView.isHidden, !livePhotoView.isHidden, !pencilView.isHidden, !tagDotsView.isHidden)
     }
+#endif
 
     // MARK: - Rating string
-
-    public static func makeRatingString(rating: Int, flagged: Bool) -> String {
-        let clamped = max(0, min(5, rating))
-        // Only set values: no hollow stars.
-        let stars = String(repeating: "★", count: clamped)
-        if flagged { return stars.isEmpty ? "⚑" : stars + "  ⚑" }
-        return stars
-    }
 
     // MARK: - Decode failure
 
@@ -626,6 +623,7 @@ public final class ThumbnailItem: NSCollectionViewItem {
         nameLabel.textColor = look.text
     }
 
+#if DEBUG
     /// Test seam: what the cell draws now (after a redraw).
     var drawnForTesting: (ring: CGColor?, ringWidth: CGFloat, capsule: CGColor?, capsuleShown: Bool,
                           card: CGColor?, cardBorder: CGFloat, text: NSColor?) {
@@ -642,11 +640,14 @@ public final class ThumbnailItem: NSCollectionViewItem {
     var nameFontForTesting: NSFont? { nameLabel.font }
     /// Test seam: the caption as fitted now.
     var captionForTesting: String { nameLabel.stringValue }
+#endif
     /// Test seam: how many times the colours were set (`updateLayer`).
     private(set) var colorPassesForTesting = 0
+#if DEBUG
     var failureShownForTesting: (icon: Bool, text: Bool) {
         (!failureStack.isHidden, !failureStack.isHidden && !failureLabel.isHidden)
     }
+#endif
 }
 
 /// The cell's root view. Colours are set in `updateLayer()`.

@@ -65,10 +65,6 @@ final class SpeedBenchTests: XCTestCase {
         var rows: [(String, Double)] = []
 
         var t = DispatchTime.now()
-        Prefs.removeRetiredKeys()
-        rows.append(("Prefs.removeRetiredKeys", ms(t)))
-
-        t = DispatchTime.now()
         let services = ShrikeServices.makeDefault()
         rows.append(("ShrikeServices.makeDefault (first, fresh DB)", ms(t)))
 

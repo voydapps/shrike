@@ -50,7 +50,7 @@ extension BrowserWindowController: CompareOrigin {
     }
 
     func compareDidChangeFiles(_ urls: [URL]) {
-        fileVersionsLanded(urls: urls)
+        fileVersionsLanded(urls: urls, isTold: true)
     }
 
     /// The grid or list takes the keys again, so ⇧→ right after Esc

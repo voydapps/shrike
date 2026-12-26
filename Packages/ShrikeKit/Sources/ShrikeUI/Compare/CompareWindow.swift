@@ -52,10 +52,20 @@ final class ComparePane {
     let queue: DecodeQueue
     /// Index into the window's list.
     var index: Int
+    /// When the file of the picture on the screen was read.
+    var readAt: FileRead {
+        get { view.imageView.isShowingFullResolution ? largeReadAt : ownReadAt }
+        set { ownReadAt = newValue }
+    }
+    private var ownReadAt = FileRead.now
+    /// The large picture at a zoom was read later than the one it covers.
+    var largeReadAt = FileRead.now
     var listTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>?
     var infoTask: Task<Void, Never>?
     var fullResTask: Task<Void, Never>?
+    /// Which load `fullResTask` is: an older one that ends late leaves it alone.
+    var fullResGeneration: UInt64 = 0
     var info: PhotoInfo?
     var record = FileRecord()
     var loadedURL: URL?
@@ -102,6 +112,8 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
     private(set) var isLocked = true
     private(set) weak var referencePane: ComparePane?
     private var referenceGeneration: UInt64 = 0
+    /// Work that ends when the window has another folder leaves no Undo.
+    private var folderGeneration = 0
     private var chromeObservation: ChromeTextObservation?
     private var persistenceBanner: PersistenceBanner?
     weak var origin: (any CompareOrigin)? {
@@ -176,6 +188,7 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         let rect = frame ?? NSRect(x: 0, y: 0, width: 1200, height: 760)
         super.init(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                    backing: .buffered, defer: false)
+        NotificationCenter.default.addObserver(self, selector: #selector(photosSwapped(_:)), name: SwappedPhotos.notification, object: nil)
         isReleasedWhenClosed = false
         collectionBehavior = [.fullScreenPrimary]
         minSize = NSSize(width: min(Self.minimumWindowSize.width, rect.width),
@@ -217,6 +230,14 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
     private func configure(list: [ImageGroup], shown: [Int]) {
         referencePane = nil; referenceGeneration &+= 1
         for pane in panes { tearDown(pane) }
+        // Undo would change a photo of the folder before, which nobody sees now, or
+        // put it into this list.
+        if self.list.first?.primary.deletingLastPathComponent() != list.first?.primary.deletingLastPathComponent() {
+            folderGeneration &+= 1
+            compareUndoManager.removeAllActions()
+            toastHost.showsAnotherFolder()
+            toastHost.dismiss(ifShowing: toastHost.shownGeneration)
+        }
         panes = []
         self.list = list
         for index in shown.prefix(CompareSources.maxPanes) { addPane(index: index, at: panes.count) }
@@ -347,6 +368,8 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         let index = pane.index
         let group = list[index]
         let url = group.primary
+        // Read again, it is still about the picture on the screen until the new one is there.
+        if pane.loadedURL != url { pane.readAt = .now }
         pane.view.showError(nil)
         pane.info = nil
         pane.record = FileRecord()
@@ -397,6 +420,7 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         isApplyingImage = true
         defer { isApplyingImage = false }
         view.setImage(entry.image, sourceID: entry.sourceID, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy)
+        pane.readAt = entry.readAt
         view.resetOrientation()
         if let size = drawnSize(of: pane) { view.sourcePixelSize = size }
         pane.loadedURL = url
@@ -410,6 +434,35 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         // that landed before this (a rotate written to the file) showed it
         // turned once more. Also refreshes the zoom pill.
         updateFooter(pane)
+    }
+
+    public override func becomeKey() {
+        super.becomeKey()
+        reloadChangedPanes()
+    }
+
+    /// Another window or app wrote the file of a photo that is shown here. Compare watches
+    /// no folder: it looks when Shrike says so, and when it gets the keys.
+    private func reloadChangedPanes() {
+        Task { @MainActor [weak self] in
+            for pane in self?.panes ?? [] {
+                guard let url = pane.loadedURL else { continue }
+                let now = await RealFile.read(url).stamp
+                guard let self else { return }
+                if let now, pane.loadedURL == url, self.orientationWritesInFlight == 0, now != pane.readAt.stamp {
+                    self.fileChanged(url, isOwn: false)
+                }
+            }
+        }
+    }
+
+    /// Reads the stars and flags of a few photos again (`SwappedPhotos`).
+    @objc private func photosSwapped(_ notification: Notification) {
+        reloadChangedPanes()
+        let plain = Set(SwappedPhotos.urls(notification).map(RealFile.plain))
+        for pane in panes where list.indices.contains(pane.index) && plain.contains(RealFile.plain(list[pane.index].primary)) {
+            readInfo(pane, url: list[pane.index].primary)
+        }
     }
 
     private func readInfo(_ pane: ComparePane, url: URL) {
@@ -492,6 +545,7 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
             if view.swapInLargerDisplayTexture(entry.image, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
                                                sourceID: entry.sourceID) {
                 pane.decodedLongEdge = max(entry.image.width, entry.image.height)
+                pane.readAt = entry.readAt
             }
         }
     }
@@ -508,12 +562,17 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         let index = pane.index
         let sourceID = view.sourceID
         let queue = pane.queue
+        pane.fullResGeneration &+= 1
+        let generation = pane.fullResGeneration
         pane.fullResTask = Task { @MainActor [weak pane] in
             let entry = try? await queue.loadFullResolution(at: index)
-            guard let pane else { return }
+            // A cancelled load may end after the next one began.
+            guard let pane, pane.fullResGeneration == generation else { return }
             pane.fullResTask = nil
             let view = pane.view.imageView
-            guard let entry, !Task.isCancelled, pane.index == index, !view.isAtFit else { return }
+            guard let entry, !Task.isCancelled, pane.index == index, !view.isAtFit,
+                  let shown = pane.loadedURL, !OrientationWrites.hasLeft(shown, since: pane.readAt.moment) else { return }
+            pane.largeReadAt = entry.readAt
             view.swapInFullResolution(entry.image, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
                                       sourceID: sourceID)
         }
@@ -731,7 +790,13 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
 
     private func cullingTargets(allPanes: Bool) -> [ComparePane] {
         let targets = allPanes ? panes : (focusedPane.map { [$0] } ?? [])
-        return targets.filter { list.indices.contains($0.index) }
+        return targets.filter(isSeen)
+    }
+
+    /// The pane shows its photo, or says that this one can't be opened. False
+    /// while the next one still loads: nothing may happen to that one yet.
+    private func isSeen(_ pane: ComparePane) -> Bool {
+        list.indices.contains(pane.index) && (pane.loadedURL == list[pane.index].primary || pane.view.isShowingError)
     }
 
     func rate(_ stars: Int, allPanes: Bool) {
@@ -769,10 +834,12 @@ public final class CompareWindow: NSWindow, NSToolbarDelegate, MetalImageViewDel
         origin?.compareDidChangeCulling(values)
     }
 
+#if DEBUG
     /// Waits for the culling writes (tests).
     func waitForCullingWrites() async {
         await CullingUndo.waitForPendingWrites()
     }
+#endif
 
     // MARK: Toast
 
@@ -943,7 +1010,7 @@ extension CompareWindow {
     /// ⌫ / ⌘⌫ / ⌦: the focused image goes to the Trash; the pane shows
     /// the next image no other pane shows, or closes (the layout shrinks).
     func trashFocused() {
-        guard let pane = focusedPane, list.indices.contains(pane.index) else { return }
+        guard let pane = focusedPane, isSeen(pane) else { return }
         trash(listIndex: pane.index)
     }
 
@@ -951,22 +1018,21 @@ extension CompareWindow {
         guard list.indices.contains(index) else { return }
         let group = list[index]
         let place = panes.firstIndex { $0.index == index }.map { CompareTrashPlace(pane: panes[$0], slot: $0, wasReference: panes[$0] === referencePane, referenceGeneration: referenceGeneration) }
-        removeFromList(at: index, shownBy: place?.pane)
-        let ops = fileOps
-        let previous = trashChain
+        let seen = (place?.pane).map { OrientationWrites.Seen($0.readAt) }
+        removeFromList(at: index)   // writes the pane's waiting turn
+        let ops = fileOps, store = services.backupStore, folder = folderGeneration
         let removed = RemovedGroup(index: index, group: group)
-        trashChain = Task { @MainActor [weak self] in
-            await previous?.value
+        trashChain = OrientationWrites.fileWork(.trash, [group.primary], after: trashChain) { [weak self] entry in
             do {
-                let receipt = try await ops.trash([group])
-                guard let self else { return }
-                if let failure = receipt.failures.first {
-                    await self.trashFailed(removed, place: place, error: failure.error)
-                    return
-                }
-                self.didTrash(receipt, removed: removed, place: place)
+                if let seen { try await OrientationWrites.checkSeen(group.primary, seen, in: entry, store) }
+                let receipt = try await SlowWork.watch("Moving “\(FileNameFit.short(group.displayName))” to the Trash", on: self?.toastHost) { try await ops.trash([group]) }
+                await entry.trashed(receipt)
+                entry.end()   // a question may follow
+                if let failure = receipt.failures.first { throw failure.error }
+                if let self, self.folderGeneration == folder { self.didTrash(receipt, removed: removed, place: place) }
             } catch {
-                await self?.trashFailed(removed, place: place, error: error)
+                entry.end()
+                await self?.trashFailed(removed, place: place, error: error, isListed: self?.folderGeneration == folder)
             }
         }
     }
@@ -978,21 +1044,25 @@ extension CompareWindow {
         }
     }
 
-    private func removeFromList(at index: Int, shownBy pane: ComparePane?) {
-        if let pane { flushPendingOrientation(pane); if pane === referencePane { referencePane = nil } }
+    private func removeFromList(at index: Int) {
+        // Two panes can show the same photo.
+        let leaving = panes.filter { $0.index == index }
+        for pane in leaving { flushPendingOrientation(pane); if pane === referencePane { referencePane = nil } }
         list.remove(at: index)
-        for other in panes where other !== pane && other.index > index { other.index -= 1 }
-        for other in panes where other !== pane { other.listTask = queueList(for: other) }
-        guard let pane else { return }
-        let shown = Set(panes.filter { $0 !== pane }.map(\.index))
-        let next = (index..<list.count).first { !shown.contains($0) }
-            ?? (0..<min(index, list.count)).reversed().first { !shown.contains($0) }
-        if let next {
-            pane.index = next
-            pane.listTask = queueList(for: pane)
-            load(pane)
-        } else {
-            removePane(pane)
+        for pane in leaving { pane.index = -1 }
+        for other in panes where other.index > index { other.index -= 1 }
+        for other in panes where other.index >= 0 { other.listTask = queueList(for: other) }
+        for pane in leaving {
+            let shown = Set(panes.map(\.index))
+            let next = (index..<list.count).first { !shown.contains($0) }
+                ?? (0..<min(index, list.count)).reversed().first { !shown.contains($0) }
+            if let next {
+                pane.index = next
+                pane.listTask = queueList(for: pane)
+                load(pane)
+            } else {
+                removePane(pane)
+            }
         }
     }
 
@@ -1008,9 +1078,12 @@ extension CompareWindow {
         toastHost.showUndo(content, mark: undoTopMark, manager: compareUndoManager)
     }
 
-    private func trashFailed(_ removed: RemovedGroup, place: CompareTrashPlace?, error: any Error) async {
-        if case .noTrash? = error as? FileOpsError {
+    /// `isListed`: the window still has the folder of the photo.
+    private func trashFailed(_ removed: RemovedGroup, place: CompareTrashPlace?, error: any Error, isListed: Bool) async {
+        if isListed, case .noTrash? = error as? FileOpsError {
             let copy = FileActionCopy.noTrashDelete([removed.group])
+            // Only the photo the question is about.
+            let seen = await SeenPhoto.stamps(of: [removed.group])
             let message = copy.message
             let choice: Int?
             if let responder = alertResponderForTesting {
@@ -1022,7 +1095,9 @@ extension CompareWindow {
             }
             if choice == 0 {
                 do {
-                    try await fileOps.deleteImmediately(removed.group)
+                    try await SlowWork.watch("Deleting “\(FileNameFit.short(removed.group.displayName))”", on: toastHost) {
+                        try await fileOps.deleteImmediately(removed.group, asSeen: seen[0])
+                    }
                     origin?.compareDidRemove([removed.group.primary])
                     return
                 } catch {
@@ -1034,7 +1109,7 @@ extension CompareWindow {
             reinsert(removed, place: place)
             return
         }
-        reinsert(removed, place: place)
+        if isListed { reinsert(removed, place: place) }
         toast(ToastContent(FileActionCopy.trashFailed(removed.group, error: error), kind: .error))
     }
 
@@ -1072,22 +1147,24 @@ extension CompareWindow {
         compareUndoManager.setActionName("Move to Trash")
         let ops = fileOps
         let name = removed.group.displayName
-        let previous = trashChain
-        trashChain = Task { @MainActor [weak self] in
-            await previous?.value
+        let original = removed.group.primary, folder = folderGeneration
+        trashChain = OrientationWrites.fileWork(.move, [original], after: trashChain) { [weak self] entry in
             guard let self else { return }
             do {
-                let result = try await ops.restore(receipt)
+                let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self.toastHost) { try await ops.restore(receipt) }
+                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                entry.end()
                 guard let restored = result.groups.first else {
                     self.toast(ToastContent(FileActionCopy.noLongerInTrash(name), kind: .error))
                     return
                 }
-                self.reinsert(RemovedGroup(index: removed.index, group: restored), place: place)
+                if self.folderGeneration == folder { self.reinsert(RemovedGroup(index: removed.index, group: restored), place: place) }
                 self.origin?.compareDidRestore(result.groups)
                 self.toast(BackupNotice.toast(ToastContent(FileActionCopy.putBack(original: removed.group, restored: restored)),
                                               notSaved: result.backupsNotSaved, of: result.groups.count))
+                self.toastHost.arePutBack(result)
             } catch {
-                self.toast(ToastContent(FileActionCopy.noLongerInTrash(name), kind: .error))
+                self.toast(ToastContent(FileActionCopy.putBackFailed(name, error: error), kind: .error))
             }
         }
     }
@@ -1104,8 +1181,7 @@ extension CompareWindow {
 extension CompareWindow {
 
     func rotateFocused(_ op: OrientationOp) {
-        guard let pane = focusedPane, pane.view.imageView.image != nil,
-              list.indices.contains(pane.index) else { return }
+        guard let pane = focusedPane, pane.view.imageView.image != nil, isSeen(pane) else { return }
         let view = pane.view.imageView
         if case .rotate(let q) = op {
             view.rotateBy(degrees: Double(q) * 90)
@@ -1116,7 +1192,7 @@ extension CompareWindow {
         }
         Culling.announce(RotateCopy.announcement(op))
         let url = list[pane.index].primary
-        guard url.isFileURL, services.backupStore != nil, LosslessRotator.isSupported(url) else {
+        guard url.isFileURL, services.backupStore != nil, OrientationWrites.canTurn(url) else {
             let copy = RotateCopy.viewOnlyRotate
             if !shownOnceToasts.contains(copy) {
                 shownOnceToasts.insert(copy)
@@ -1124,12 +1200,13 @@ extension CompareWindow {
             }
             return
         }
-        if var pending = pane.pendingOrientation, pending.url == url {
+        let seen = OrientationWrites.Seen(pane.readAt)
+        if var pending = pane.pendingOrientation, pending.url == url, pending.seen == seen {
             pending.ops.append(op)
             pane.pendingOrientation = pending
         } else {
             flushPendingOrientation(pane)
-            pane.pendingOrientation = PendingOrientation(url: url, ops: [op])
+            pane.pendingOrientation = PendingOrientation(url: url, seen: seen, ops: [op])
         }
         syncRotateWriteHold()
         pane.orientationTimer?.cancel()
@@ -1150,26 +1227,27 @@ extension CompareWindow {
         let writes = ViewerWindow.writeOps(for: pending.net)
         guard !writes.isEmpty, let store = services.backupStore else { return }
         let rotator = LosslessRotator(backupStore: store)
-        let url = pending.url
-        let previous = orientationWriteChain
+        let url = pending.url, folder = folderGeneration
         orientationWritesInFlight += 1
-        orientationWriteChain = Task { @MainActor [weak self] in
+        orientationWriteChain = OrientationWrites.joined(orientationWriteChain, OrientationWrites.rotate([url], owner: self) { [weak self] entry in
             defer { self?.orientationWritesInFlight -= 1 }
-            await previous?.value
-            self?.watcherScope.ignore(paths: [url], for: .seconds(2))
-            var results: [LosslessRotateResult] = []
-            do {
-                for op in writes { results.append(try await rotator.apply(op, to: url)) }
-            } catch {
-                if let first = results.first { _ = try? await rotator.undo(first) }
-                self?.toast(ToastContent(RotateCopy.failed(url.lastPathComponent), kind: .error))
-                self?.fileChanged(url)
-                return
+            let turned = await OrientationWrites.turn(url, writes, seen: pending.seen, with: rotator, in: entry, host: self?.toastHost) {
+                self?.watcherScope.ignore(paths: [$0], for: .seconds(2))
             }
-            guard let self, let backup = results.first?.backup else { return }
-            self.fileChanged(url)
-            self.registerRotateUndo(url: url, record: backup)
-        }
+            guard let self else { return }
+            switch turned {
+            case .written(let now, let first):
+                await self.photo(url, isAt: now, entry)
+                self.fileChanged(now)
+                if self.folderGeneration == folder { self.registerRotateUndo(url: now, step: FileVersionStep(record: first.backup)) }
+            case .inTrash:
+                self.toast(ToastContent(RotateCopy.inTrash(url.lastPathComponent), kind: .error))
+                self.toastHost.inTrash = [url]
+            case .failed(let error):
+                self.toast(ToastContent(RotateCopy.failed(url.lastPathComponent, error: error), kind: .error))
+                self.fileChanged(url)
+            }
+        })
     }
 
     func waitForOrientationWrites() async {
@@ -1177,39 +1255,63 @@ extension CompareWindow {
         await orientationWriteChain?.value
     }
 
-    private func registerRotateUndo(url: URL, record: BackupRecord) {
+    /// As in the viewer: the inverse is registered inside the undo, so it is the Redo
+    /// and the next ⌘Z takes back the turn before.
+    private func registerRotateUndo(url: URL, step: FileVersionStep) {
         guard let store = services.backupStore else { return }
-        compareUndoManager.registerUndo(withTarget: self) { target in
+        compareUndoManager.registerUndo(withTarget: step) { [weak self, step] _ in
             MainActor.assumeIsolated {
-                let previous = target.orientationWriteChain
-                target.orientationWriteChain = Task { @MainActor [weak target] in
-                    await previous?.value
-                    target?.watcherScope.ignore(paths: [url], for: .seconds(2))
-                    let redo = try? await store.restore(record)
+                guard let target = self else { return }
+                let inverse = FileVersionStep(), isUndo = target.compareUndoManager.isUndoing, folder = target.folderGeneration
+                target.registerRotateUndo(url: url, step: inverse)
+                let undo = OrientationWrites.rotate([url], owner: target, after: step.task) { [weak target] entry in
+                    let at = await OrientationWrites.restore(step, url, into: inverse, from: store, in: entry, host: target?.toastHost, scope: target?.watcherScope)
                     guard let target else { return }
-                    target.fileChanged(url)
-                    if let redo { target.registerRotateUndo(url: url, record: redo) }
+                    guard let at else {
+                        // As in the viewer.
+                        target.compareUndoManager.removeAllActions(withTarget: inverse)
+                        if isUndo, inverse.isAway, target.folderGeneration == folder { target.registerRotateUndo(url: url, step: step) }
+                        target.toast(ToastContent(inverse.problem ?? "", kind: .error))
+                        if inverse.isInTrash { target.toastHost.inTrash = [url] }
+                        return
+                    }
+                    await target.photo(url, isAt: at, entry)
+                    target.fileChanged(at)
+                    SwappedPhotos.announce([at])
                 }
+                inverse.task = undo
+                target.orientationWriteChain = OrientationWrites.joined(target.orientationWriteChain, undo)
             }
         }
         compareUndoManager.setActionName("Rotate")
     }
 
-    /// The file's bytes changed: panes showing it decode it again.
-    private func fileChanged(_ url: URL) {
+    /// Nobody told this window that the photo of an Undo or a turn has another place
+    /// now. A pane that shows it knows it by its content, whatever name it has there.
+    private func photo(_ old: URL, isAt new: URL, _ entry: OrientationWrites.Entry) async {
+        for pane in panes where list.indices.contains(pane.index) && list[pane.index].primary != new {
+            let group = list[pane.index]
+            guard let now = await OrientationWrites.renamed(group, old, to: new, .init(pane.readAt), in: entry),
+                  let index = list.firstIndex(of: group) else { continue }
+            list[index] = now
+            for pane in panes { pane.listTask = queueList(for: pane) }
+        }
+    }
+
+    /// The file's bytes changed: no pane keeps an old copy, and those showing it decode it again.
+    private func fileChanged(_ url: URL, isOwn: Bool = true) {
         let cache = services.thumbnailCache
         Task { await cache.evict(url: url) }
-        for pane in panes where list.indices.contains(pane.index) && list[pane.index].primary == url {
-            guard pane.pendingOrientation == nil else { continue }
+        for pane in panes {
             let queue = pane.queue
             let previous = pane.listTask
             pane.listTask = Task {
                 await previous?.value
                 await queue.evict(url: url)
             }
-            load(pane)
+            if pane.pendingOrientation == nil, list.indices.contains(pane.index), list[pane.index].primary == url { load(pane) }
         }
-        origin?.compareDidChangeFiles([url])
+        if isOwn { origin?.compareDidChangeFiles([url]) }
     }
 }
 

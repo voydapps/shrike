@@ -93,8 +93,10 @@ public final class ViewerContentView: NSView {
     }
     /// Builds the zoom pull-down's menu for the capsule (set by the window).
     let capsuleZoomMenu = CapsuleZoomMenuSource()
+#if DEBUG
     /// True once the capsule exists (tests).
     internal var isCapsuleBuiltForTesting: Bool { capsuleStorage != nil }
+#endif
     private let inspector: InspectorPanel
 
     private let zoomBadge: ZoomBadgeView
@@ -295,8 +297,10 @@ public final class ViewerContentView: NSView {
     private var usesGlassGeometry: Bool {
         windowMode == .fullscreen
     }
+#if DEBUG
     /// Test seam: the glass container, once built.
     internal var glassContainerForTesting: NSView? { glassContainerStorage }
+#endif
 
     private var imageViewLeadingToSelf: NSLayoutConstraint?
     private var filmstripLeadingToSelf: NSLayoutConstraint?
@@ -561,7 +565,8 @@ public final class ViewerContentView: NSView {
         // use. If another app changes the file while we edit, that read hits pages that are
         // gone (a crash). Leaving edit checks this stamp first.
         imageBeforeEditURL = url
-        imageBeforeEditStamp = url.flatMap { FileContentStamp.read($0) }
+        // Of the picture, not of the file: another app may have written the file since.
+        imageBeforeEditStamp = pictureReadAt.stamp ?? url.flatMap { FileContentStamp.read($0) }
 
         // Parameter panel on the right, below the edit toolbar (the
         // safe area ends under the titlebar + toolbar in a window).
@@ -668,8 +673,10 @@ public final class ViewerContentView: NSView {
     /// Leaving edit mode found that the photo's file changed meanwhile. The window shows
     /// the file's current pixels (a fresh decode) instead of the saved pre-edit image.
     var onPreEditImageStale: (() -> Void)?
+#if DEBUG
     /// Test seam: the stamp read when the file is checked at exit.
     var preEditFileChangedForTesting: Bool { preEditFileChanged() }
+#endif
 
     private func preEditFileChanged() -> Bool {
         guard let url = imageBeforeEditURL, url.isFileURL else { return false }
@@ -914,6 +921,7 @@ public final class ViewerContentView: NSView {
 
     // MARK: Native chrome overlap geometry
 
+#if DEBUG
     /// The photo as drawn reaches above the titlebar's bottom edge.
     var imageOverlapsTitlebar: Bool {
         guard windowMode == .windowed, !isEditModeActive, safeAreaInsets.top > 0 else { return false }
@@ -922,6 +930,7 @@ public final class ViewerContentView: NSView {
         let inSelf = convert(drawn, from: imageView)
         return inSelf.maxY > bounds.maxY - safeAreaInsets.top + 0.5
     }
+#endif
 
     /// The part of the canvas the photo fits in.
     /// Edit mode: clear of the side panel and the
@@ -1449,16 +1458,6 @@ public final class ViewerContentView: NSView {
         inspectorTrailing?.constant = glass ? -HUDGlass.edgeInset : -16
     }
 
-    /// Subviews bottom to top, with the glass container's HUDs in its place.
-    private var flatSubviews: [NSView] {
-        subviews.flatMap { view -> [NSView] in
-            if view === glassContainerStorage, let content = glassContentStorage {
-                return content.subviews
-            }
-            return [view]
-        }
-    }
-
     private func wirePanelCallbacks() {
         filmstrip.contextMenuProvider = { [weak self] in self?.menu }
         filmstrip.onSelectGlobal = { [weak self] globalIndex in
@@ -1514,12 +1513,30 @@ public final class ViewerContentView: NSView {
     /// What VoiceOver reads on the photo.
     let photoAccessibility = PhotoAccessibilityState()
 
+    /// When the file of the picture on the screen was read, and which content it
+    /// had. Every picture that is put here says it, so a turn is about the photo one sees.
+    var pictureReadAt: FileRead {
+        get { imageView.isShowingFullResolution ? largeReadAt : ownReadAt }
+        set { ownReadAt = newValue }
+    }
+    /// The window has turned the file of the picture that was read at `moment`:
+    /// the picture shows the turn, so it is one of the new content.
+    func pictureWasTurned(readAt moment: ReadMoment, _ now: FileRead) {
+        if ownReadAt.moment == moment { ownReadAt = ownReadAt.turned(now) }
+        if largeReadAt.moment == moment { largeReadAt = largeReadAt.turned(now) }
+    }
+    private var ownReadAt = FileRead.now
+    /// The large picture at a zoom was read later than the one it covers.
+    var largeReadAt = FileRead.now
+
     public func setImage(
         _ image: CGImage, index: Int, total: Int,
         sourceID: String? = nil, prepared: DisplayTexture? = nil,
-        resourceLease: ImageResourceLease? = nil, imageIsLazy: Bool = false
+        resourceLease: ImageResourceLease? = nil, imageIsLazy: Bool = false,
+        readAt: FileRead
     ) {
         hideErrorOverlay()
+        pictureReadAt = readAt
         imageView.setImage(image, sourceID: sourceID, prepared: prepared, resourceLease: resourceLease, imageIsLazy: imageIsLazy)
         histogram.markStale()
         layoutLiveBadge()
@@ -1553,6 +1570,7 @@ public final class ViewerContentView: NSView {
         histogram.reset()
     }
 
+#if DEBUG
     /// Test seam: what the empty state hides.
     var emptyStateChromeHiddenForTesting: (pill: Bool, filmstrip: Bool, histogram: Bool, badge: Bool) {
         (navPositionOverlay.isHidden, filmstrip.isHidden, histogramStorage?.isHidden ?? true, previewBadge.isHidden)
@@ -1561,8 +1579,14 @@ public final class ViewerContentView: NSView {
     /// The window closed: let go of every image and texture now,
     /// even if something still references this view.
     var hasPreEditImageForTesting: Bool { imageBeforeEdit != nil }
+#endif
 
     public func releaseImages() {
+        // A waiting timer kept this view for up to 2 s after the close.
+        chromeIdleTimer?.invalidate()
+        chromeIdleTimer = nil
+        cursorHideTimer?.invalidate()
+        cursorHideTimer = nil
         editModeController.releaseAfterClose()
         isEditModeActive = false
         imageBeforeEdit = nil
@@ -1574,8 +1598,9 @@ public final class ViewerContentView: NSView {
         imageView.releaseResources()
     }
 
-    public func setPlaceholderImage(_ image: CGImage, sourceID: String? = nil) {
+    public func setPlaceholderImage(_ image: CGImage, sourceID: String? = nil, readAt: FileRead) {
         hideErrorOverlay()
+        pictureReadAt = readAt
         imageView.setPlaceholderImage(image, sourceID: sourceID)
         histogram.markStale()
         layoutLiveBadge()
@@ -1585,10 +1610,12 @@ public final class ViewerContentView: NSView {
         navPositionOverlay.show(index: index, total: total, filename: filename)
     }
 
+#if DEBUG
     /// Rating / flag / RAW marks in the position pill.
     /// `flash` shows an auto-hidden pill for 1.5 s.
     /// Test seam: the marks the pill draws.
     internal var positionPillMarksForTesting: PillMarks { navPositionOverlay.marks }
+#endif
 
     /// The pill's pair chip was clicked.
     var onToggleRAW: (() -> Void)? {
@@ -1780,8 +1807,10 @@ public final class ViewerContentView: NSView {
         playback.stop()
     }
 
+#if DEBUG
     var livePhotoBadgeForTesting: LivePhotoBadgeView { livePhotoBadge }
     func livePhotoPointerMovedForTesting(to point: CGPoint) { livePhotoPointerMoved(to: point) }
+#endif
 
     /// The decode-error overlay is up.
     var isShowingDecodeError: Bool { !errorOverlay.isHidden }
@@ -1795,8 +1824,10 @@ public final class ViewerContentView: NSView {
         get { errorOverlay.onReveal }
         set { errorOverlay.onReveal = newValue }
     }
+#if DEBUG
     var errorOverlayForTesting: ErrorOverlayView { errorOverlay }
     func clearDecodeErrorForTesting() { hideErrorOverlay() }
+#endif
 
     /// The canvas is invisible (alpha 0) behind the error card, so AppKit no
     /// longer hands it the wheel: pass it on, or the wheel cannot leave a broken
@@ -1843,6 +1874,17 @@ public final class ViewerContentView: NSView {
         layer?.backgroundColor = NSColor.black.cgColor
         updateHistogramVisibility(animated: false)
         refreshEditEntryReason()
+    }
+
+#if DEBUG
+    /// Subviews bottom to top, with the glass container's HUDs in its place.
+    private var flatSubviews: [NSView] {
+        subviews.flatMap { view -> [NSView] in
+            if view === glassContainerStorage, let content = glassContentStorage {
+                return content.subviews
+            }
+            return [view]
+        }
     }
 
     /// Test seam — feedback-pipeline surfaces bottom→top.
@@ -1944,9 +1986,11 @@ public final class ViewerContentView: NSView {
 
     /// Test seam — access to the inspector view.
     internal var inspectorForTesting: InspectorPanel { inspector }
+#endif
     /// The inspector panel (the window wires its row actions).
     var inspectorPanel: InspectorPanel { inspector }
 
+#if DEBUG
     /// Test seam — access to the navigation position overlay.
     internal var navigationPositionOverlayForTesting: NavigationPositionOverlayView {
         navPositionOverlay
@@ -1957,6 +2001,7 @@ public final class ViewerContentView: NSView {
         layoutSubtreeIfNeeded()
         return imageView.frame
     }
+#endif
 
     /// The file behind a strip cell changed on disk.
     @discardableResult
@@ -1964,7 +2009,7 @@ public final class ViewerContentView: NSView {
         filmstrip.reloadThumbnail(for: url, services: services)
     }
 
-    var filmstripForCellTesting: FilmstripView { filmstrip }
+    func reloadChangedFilmstripThumbnails(_ services: ShrikeServices) async { await filmstrip.reloadChangedThumbnails(services: services) }
 
     public func updateFilmstripNeighbors(
         _ neighbors: [(idx: Int, source: any ImageSource)],
@@ -1980,9 +2025,11 @@ public final class ViewerContentView: NSView {
         set { filmstrip.groupProvider = newValue }
     }
 
+#if DEBUG
     /// Test seam: the drag item of the filmstrip cell at `index`.
     func filmstripDragItemForTesting(_ index: Int) -> NSPasteboardItem? { filmstrip.dragItem(for: index) }
     var filmstripDragSourceForTesting: String { filmstrip.dragSourceID }
+#endif
 
     /// Stars + flag per filmstrip cell, keyed by list index.
     public var filmstripMarks: ((Int) -> (rating: Int, flagged: Bool))? {
@@ -1995,6 +2042,7 @@ public final class ViewerContentView: NSView {
         filmstrip.refreshMarks()
     }
 
+#if DEBUG
     /// Test seam: the filmstrip cell's drawn marks.
     func filmstripMarksForTesting(_ index: Int) -> (rating: Int, flagged: Bool, flagDrawn: Bool, starsDrawn: Bool)? {
         layoutSubtreeIfNeeded()
@@ -2003,6 +2051,7 @@ public final class ViewerContentView: NSView {
 
     /// Test seam: the filmstrip cell view for `index` (VoiceOver label).
     func filmstripCellViewForTesting(_ index: Int) -> NSView? { filmstrip.cellViewForTesting(index) }
+#endif
 
     /// Visible width of the filmstrip's scrolling region in points.
     /// Returns 0 before the strip has been laid out. Used by
@@ -2196,10 +2245,12 @@ public final class ViewerContentView: NSView {
     /// The windowed split inspector is open. Set by the window.
     private(set) var windowedInspectorShown = false
 
+#if DEBUG
     /// Edit mode with the Crop tool: the floating histogram steps aside
     /// so it never sits on the crop frame's handles.
     /// The setting stays on; it comes back when Crop ends.
     var isCropToolActive: Bool { isEditModeActive && editModeController.currentTool == .crop }
+#endif
 
     /// The canvas is big enough for the floating histogram.
     /// Before the first layout (no size yet) it counts as big enough.
@@ -2324,8 +2375,6 @@ public final class ViewerContentView: NSView {
     /// column (the panel's 280 pt, 16 pt from the edge, bottom of the band), never
     /// over the photo. It is hidden when the column has no room (see `editHistogramRoom`).
     static let editHistogramWidth: CGFloat = EditParameterPanel.panelWidth
-    /// The least free column height the docked histogram needs.
-    static let editHistogramMinFreeHeight: CGFloat = 160
 
     private func histogramDockedInEditColumn(_ view: HistogramOverlayView) -> NSLayoutConstraint {
         view.widthAnchor.constraint(equalToConstant: Self.editHistogramWidth)
@@ -2522,6 +2571,7 @@ public final class ViewerContentView: NSView {
         }
     }
 
+#if DEBUG
     /// Test seams.
     internal var capsuleFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return toolbar.frame }
     internal var pillFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return navPositionOverlay.frame }
@@ -2537,6 +2587,7 @@ public final class ViewerContentView: NSView {
     }
     /// Nil until the first show.
     internal var histogramOverlayIfBuiltForTesting: HistogramOverlayView? { histogramStorage }
+#endif
 
     /// View ▸ Loupe checkmark.
     var isLoupeActive: Bool { !loupeView.isHidden }
@@ -2564,10 +2615,9 @@ public final class ViewerContentView: NSView {
         loupeView.updateCursor(at: localPoint)
     }
 
+#if DEBUG
     internal var loupeViewForTesting: LoupeView { loupeView }
-
-    /// The position pill: where the Tags popover points.
-    var positionPillView: NSView { navPositionOverlay }
+#endif
 
     public func toast(_ message: String) {
         toastHost.show(ToastContent(message))
@@ -2644,12 +2694,14 @@ public final class ViewerContentView: NSView {
         announceZoom()
     }
 
+#if DEBUG
     internal var zoomBadgeTextForTesting: String { zoomBadge.textForTesting }
     internal var zoomBadgeShownForTesting: Bool { zoomBadge.alphaValue > 0 && !zoomBadge.isHidden }
     internal func hideZoomBadgeForTesting() { zoomBadge.alphaValue = 0; zoomBadgeVisibilityChanged() }
     internal var zoomBadgeForTesting: HUDSurfaceView { zoomBadge }
     /// Tests: pretends the fade was lost and the HUD snapped back on.
     internal func forceZoomBadgeVisibleForTesting() { zoomBadge.isHidden = false; zoomBadge.alphaValue = 1 }
+#endif
 
     // MARK: - Hover / panel reveal
 
@@ -2720,7 +2772,7 @@ public final class ViewerContentView: NSView {
         chromeIdleTimer = Timer.scheduledTimer(
             withTimeInterval: delay,
             repeats: false
-        ) { _ in
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleIdleExpired()
             }
@@ -2759,8 +2811,10 @@ public final class ViewerContentView: NSView {
         zoneRestWorkItems.removeAll()
     }
 
+#if DEBUG
     /// Test seam: a zone reveal is waiting for its rest.
     internal func zoneRestPendingForTesting(_ panel: PanelKind) -> Bool { zoneRestWorkItems[panel] != nil }
+#endif
 
     private func evaluateZones(at p: NSPoint, restSatisfied: Bool = false) {
         // Edge-activated chrome:
@@ -2978,10 +3032,12 @@ public final class ViewerContentView: NSView {
         }
     }
 
+#if DEBUG
     /// Test seam — whether there's an active exit-grace timer for `panel`.
     internal func panelExitGraceActiveForTesting(_ panel: PanelKind) -> Bool {
         panelExitGraceWorkItems[panel] != nil
     }
+#endif
 
     // MARK: Teach once
 
@@ -3038,10 +3094,12 @@ public final class ViewerContentView: NSView {
         if update { updatePanelVisibility() }
     }
 
+#if DEBUG
     /// Test seams.
     internal static func resetTeachOnceForTesting(taught: Bool) { teachOnceDone = taught }
     internal var teachOnceActiveForTesting: Bool { teachOnceHold }
     internal func fireTeachOnceExpiryForTesting() { endTeachOnce(update: true) }
+#endif
 
     /// The position pill shows while the capsule shows and
     /// hides with it.

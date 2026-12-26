@@ -35,7 +35,9 @@ final class TrailingDebouncer {
         self.schedule = schedule
     }
 
+#if DEBUG
     var isPending: Bool { cancelPending != nil }
+#endif
 
     /// Replaces any pending call with `action`.
     func call(_ action: @escaping @MainActor @Sendable () -> Void) {

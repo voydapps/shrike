@@ -142,42 +142,12 @@ final class ExternalEditorTests: XCTestCase {
         XCTAssertEqual(registry.editors.count, 2)
     }
 
-    func testSetEditorInSlot() throws {
-        let registry = makeRegistry()
-        try registry.setEditor(ExternalEditor(displayName: "First"), inSlot: 0)
-        try registry.setEditor(ExternalEditor(displayName: "Replaced"), inSlot: 0)
-        XCTAssertEqual(registry.editors.map(\.displayName), ["Replaced"])
-        XCTAssertThrowsError(try registry.setEditor(ExternalEditor(displayName: "Gap"), inSlot: 3)) {
-            XCTAssertEqual($0 as? ExternalEditorError, .emptySlot(3))
-        }
-    }
-
     func testChangesPostNotification() throws {
         let registry = makeRegistry()
         let expectation = expectation(forNotification: ExternalEditorRegistry.didChangeNotification,
                                       object: registry)
         try registry.add(ExternalEditor(displayName: "A", bundleIdentifier: "com.example.a"))
         wait(for: [expectation], timeout: 1)
-    }
-
-    func testLegacySlotsImportedOnce() throws {
-        let slots = [
-            ExternalEditorSlot(name: "Legacy Tool", bundleIdentifierOrPath: previewApp.path),
-            ExternalEditorSlot(name: "Unused", bundleIdentifierOrPath: ""),
-            ExternalEditorSlot(name: "By ID", bundleIdentifierOrPath: "com.example.byid"),
-        ]
-        defaults.set(try JSONEncoder().encode(slots), forKey: ExternalEditorRegistry.legacyDefaultsKey)
-
-        let registry = makeRegistry()
-        XCTAssertEqual(registry.editors.map(\.displayName), ["Legacy Tool", "By ID"])
-        XCTAssertEqual(registry.editors[0].bundleIdentifier, "com.apple.Preview")
-        XCTAssertEqual(registry.editors[0].id, slots[0].id)
-        XCTAssertEqual(registry.editors[1].bundleIdentifier, "com.example.byid")
-        XCTAssertNil(registry.editors[1].applicationURL)
-
-        // Once the registry has its own data, the legacy list is ignored.
-        registry.remove(id: slots[2].id)
-        XCTAssertEqual(makeRegistry().editors.map(\.displayName), ["Legacy Tool"])
     }
 
     // MARK: Launch + missing apps

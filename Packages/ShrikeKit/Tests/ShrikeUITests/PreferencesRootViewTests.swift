@@ -37,7 +37,6 @@ final class PreferencesRootViewTests: XCTestCase {
         _ = envView(AnyView(GeneralTab()))
         _ = envView(AnyView(ShortcutsTab()))
         _ = envView(AnyView(ThumbnailsTab(thumbnailCache: nil)))
-        _ = envView(AnyView(PerformanceTab()))
         _ = envView(AnyView(ExternalEditorsTab()))
         _ = envView(AnyView(AdvancedTab()))
     }

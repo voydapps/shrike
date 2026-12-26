@@ -62,7 +62,7 @@ final class RotateFlowTests: XCTestCase {
         XCTAssertEqual(ViewerWindow.writeOps(for: .up), [])
         XCTAssertEqual(ViewerWindow.writeOps(for: .right), [.rotate(quarters: 1)])
         XCTAssertEqual(ViewerWindow.writeOps(for: .down), [.rotate(quarters: 2)])
-        let pending = PendingOrientation(url: URL(fileURLWithPath: "/x.jpg"),
+        let pending = PendingOrientation(url: URL(fileURLWithPath: "/x.jpg"), seen: .init(at: .now, isPicture: true),
                                          ops: Array(repeating: .rotate(quarters: 1), count: 4))
         XCTAssertEqual(pending.net, .up)
         for o in ExifOrientation.allCases {

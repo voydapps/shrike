@@ -164,4 +164,52 @@ final class BrowserListedContentChangeTests: XCTestCase {
         try Data([0xFF, 0xD8, 0xFF, 0x00, 0x01]).write(to: url)
         XCTAssertEqual(BrowserWindowController.contentChanged([url], items: browser.contentController.allItems), [url])
     }
+
+    // MARK: Tags
+
+    /// Every way the field takes the focus selects all of its tags, and the next typed
+    /// one replaced them. No window is shown.
+    func testATypedTagIsAddedToTheOthersHoweverTheFieldGotTheFocus() async throws {
+        let dir = TestScratch.directory.appendingPathComponent("tags-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recent = TagEditSession.recentTags
+        defer { TagEditSession.recentTags = recent }
+        for way in ["open", "late", "tab", "select", "color"] {
+            let urls = try ["a", "b"].map { name -> URL in
+                let url = dir.appendingPathComponent("tags-\(way)-\(name).jpg")
+                try Data([0xFF, 0xD8, 0xFF]).write(to: url)
+                return url
+            }
+            let old = ["one", "two"]
+            let session = TagEditSession(groups: urls.map { ImageGroup(primary: $0) }, undoManager: UndoManager(), onChange: { _ in }, onError: { _ in },
+                                         read: { urls in Dictionary(uniqueKeysWithValues: urls.map { ($0, old) }) })
+            let controller = TagsPopoverController(session: session), field = controller.tokenField
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 160), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            func load() async { while !session.isLoaded { await Task.yield() } }
+            if way != "late" { await load() }
+            window.contentView = controller.view
+            if way == "late" { await load() }
+            switch way {
+            case "tab":
+                window.makeFirstResponder(controller.toggles.last)
+                window.recalculateKeyViewLoop()
+                window.makeFirstResponder(field)
+            case "select": field.selectText(field)
+            case "color":
+                window.makeFirstResponder(field)
+                controller.toggles[0].performClick(field)
+            default: window.makeFirstResponder(field)
+            }
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, way)
+            editor.insertText("three", replacementRange: NSRange(location: NSNotFound, length: 0))
+            editor.insertText(",", replacementRange: NSRange(location: NSNotFound, length: 0))
+            let end = Date().addingTimeInterval(5)
+            while !session.commonTags.contains("three"), Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+            controller.applyRemovals()   // the field asks for it a moment after each change
+            XCTAssertEqual(session.commonTags, way == "color" ? old + [controller.toggles[0].tag0.name, "three"] : old + ["three"], way)
+        }
+    }
 }

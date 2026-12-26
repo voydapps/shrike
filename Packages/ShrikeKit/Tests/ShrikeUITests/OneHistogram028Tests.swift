@@ -55,7 +55,7 @@ final class OneHistogram028Tests: XCTestCase {
         defer { Prefs.scrollWheelNavigates = savedWheel }
         var steps: [Bool] = []
         content.onCanvasNavigate = { steps.append($0) }
-        content.setImage(SaveFlowTests.image(), index: 0, total: 3)
+        content.setImage(SaveFlowTests.image(), index: 0, total: 3, readAt: .now)
         content.showDecodeError()
         let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                                        wheel1: -1, wheel2: 0, wheel3: 0))
@@ -94,7 +94,7 @@ final class OneHistogram028Tests: XCTestCase {
     /// 0.2.10 audit item 5: the good photo before a broken one must not show behind the card.
     func testErrorCardEmptiesTheCanvasAndTheNextPhotoBringsItBack() {
         let content = makeContent()
-        content.setImage(SaveFlowTests.image(), index: 0, total: 3)
+        content.setImage(SaveFlowTests.image(), index: 0, total: 3, readAt: .now)
         XCTAssertEqual(content.imageView.alphaValue, 1)
         content.showDecodeError()
         XCTAssertEqual(content.imageView.alphaValue, 0, "the old photo is not drawn behind the card")
@@ -103,7 +103,7 @@ final class OneHistogram028Tests: XCTestCase {
         XCTAssertTrue(content.isShowingDecodeError)
         content.showDecodeError(nextEnabled: false)   // a second broken photo in a row
         XCTAssertEqual(content.imageView.alphaValue, 0)
-        content.setImage(SaveFlowTests.image(), index: 2, total: 3)
+        content.setImage(SaveFlowTests.image(), index: 2, total: 3, readAt: .now)
         XCTAssertEqual(content.imageView.alphaValue, 1, "the next readable photo is drawn again")
         XCTAssertFalse(content.isShowingDecodeError)
         content.showDecodeError()

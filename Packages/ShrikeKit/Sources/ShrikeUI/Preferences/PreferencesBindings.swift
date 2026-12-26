@@ -180,6 +180,6 @@ enum PreferencesByteFormat {
 /// so every numeric popup lists the stored value too, in order.
 enum SettingsChoices {
     static func including<T: Comparable & Hashable>(_ current: T, in options: [T]) -> [T] {
-        options.contains(current) ? options : (options + [current]).sorted()
+        options.contains(current) ? options : (options + [current]).coldSorted()
     }
 }

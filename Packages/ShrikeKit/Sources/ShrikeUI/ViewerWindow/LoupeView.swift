@@ -68,11 +68,13 @@ final class LoupeView: NSView {
         layer?.addSublayer(borderLayer)
     }
 
+#if DEBUG
     var ringLayersForTesting: (outerAlpha: CGFloat, innerAlpha: CGFloat) {
         let outer = layer?.borderColor.flatMap { NSColor(cgColor: $0)?.alphaComponent } ?? 0
         let inner = borderLayer.strokeColor.flatMap { NSColor(cgColor: $0)?.alphaComponent } ?? 0
         return (outer, inner)
     }
+#endif
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -109,11 +111,13 @@ final class LoupeView: NSView {
             flippedH: flippedHorizontally, flippedV: flippedVertically)
     }
 
+#if DEBUG
     /// The patch on screen now (tests).
     var patchForTesting: CGImage? {
         guard let contents = imageLayer.contents else { return nil }
         return (contents as! CGImage)
     }
+#endif
 
     // MARK: Geometry (the inverse of `MetalImageView.buildTransform`)
 

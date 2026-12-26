@@ -58,8 +58,6 @@ struct PreferencesRootView: View {
                 ShortcutsTab()
             case .thumbnails:
                 ThumbnailsTab(thumbnailCache: thumbnailCache)
-            case .performance:
-                AdvancedTab()
             case .externalEditors:
                 ExternalEditorsTab()
             case .advanced:

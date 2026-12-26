@@ -220,12 +220,16 @@ final class RotatePanel: NSView {
 
     // MARK: - Test seams
 
+#if DEBUG
     var pendingCommitForTesting: Task<Void, Never>? { idleCommitTask }
+#endif
 
+#if DEBUG
     internal var _angleSlider: NSSlider { angleSlider }
     internal var _quickCW: NSButton { quickCW }
     internal var _quickCCW: NSButton { quickCCW }
     internal var _quickHalf: NSButton { quickHalf }
     internal var _resetButton: NSButton { resetButton }
     internal var _autoCropCheckbox: NSButton { autoCropCheckbox }
+#endif
 }

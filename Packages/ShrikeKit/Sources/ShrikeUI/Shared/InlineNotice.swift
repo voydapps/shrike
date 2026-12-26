@@ -12,8 +12,10 @@ final class InlineNotice: NSStackView {
     /// told apart by color alone.
     enum Kind: Equatable { case info, error }
     private(set) var kind: Kind = .info
+#if DEBUG
     /// True while the error icon is in the notice.
     var showsErrorIcon: Bool { !isHidden && icon.superview != nil && !icon.isHidden }
+#endif
     var onVisibilityChanged: ((Bool) -> Void)?
     /// Height of a notice that must not change between its states (progress
     /// and result), so the photos below never jump: room for the Undo button.
@@ -47,7 +49,12 @@ final class InlineNotice: NSStackView {
     var buttonTitles: [String] { arrangedSubviews.compactMap { ($0 as? NSButton)?.title } }
     /// The buttons stay in place but can no longer be pressed.
     func disableButtons() { arrangedSubviews.forEach { ($0 as? NSButton)?.isEnabled = false } }
+    func disableButton(titled title: String) {
+        arrangedSubviews.compactMap { $0 as? NSButton }.filter { $0.title == title }.forEach { $0.isEnabled = false }
+    }
+#if DEBUG
     var buttonsEnabled: [Bool] { arrangedSubviews.compactMap { ($0 as? NSButton)?.isEnabled } }
+#endif
     /// True while a progress bar is shown.
     var isShowingProgress: Bool { !isHidden && bar != nil }
     /// The bar's value (nil = busy, no number).
@@ -75,13 +82,28 @@ final class InlineNotice: NSStackView {
         icon.isHidden = kind != .error
         bar?.stopBusy(); bar = nil
         actions = []; label.stringValue = text ?? ""; isHidden = text == nil
+        label.toolTip = text   // a one-line band cuts a long text in a narrow window
         for (title, body) in buttons {
             let action = Action(body); actions.append(action)
             let button = NSButton(title: title, target: action, action: #selector(Action.run))
             button.bezelStyle = .rounded; addArrangedSubview(button)
         }
+        fitButtons()
         onVisibilityChanged?(isHidden)
     }
+    /// In a narrow window the text needs the room: only the first and the last
+    /// button stay (Undo is in the Edit menu too).
+    static let narrowWidth: CGFloat = 600
+    private func fitButtons() {
+        let buttons = arrangedSubviews.compactMap { $0 as? NSButton }
+        guard label.maximumNumberOfLines == 1, buttons.count > 2 else { return }
+        for button in buttons.dropFirst().dropLast() { button.isHidden = bounds.width > 0 && bounds.width < Self.narrowWidth }
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fitButtons()
+    }
+
     private final class Action: NSObject {
         let body: () -> Void
         init(_ body: @escaping () -> Void) { self.body = body }

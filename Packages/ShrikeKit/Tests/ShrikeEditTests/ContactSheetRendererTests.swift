@@ -12,6 +12,7 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 import ShrikeCore
+@testable import ShrikeIO
 @testable import ShrikeEdit
 
 final class ContactSheetRendererTests: XCTestCase {
@@ -248,7 +249,26 @@ final class ContactSheetRendererTests: XCTestCase {
         XCTAssertEqual(leftoverTemps(), [])
     }
 
+    /// A crash leaves the half-written file. Its name must be one the cleaner knows, and making the next
+    /// sheet in that folder must run the cleaner.
+    func testTheHalfWrittenFileIsOneTheCleanerKnowsAndRemoves() async throws {
+        let groups = try makeImages(60), url = folder.appendingPathComponent("Holiday.pdf")
+        var during: Set<String> = []
+        for try await p in ContactSheetRenderer.render(groups, options: ContactSheetOptions(title: "t", columns: 3, paper: .a4),
+                                                       thumbnails: try cache(), to: url) where p < 1 {
+            during.formUnion(leftoverTemps())
+        }
+        XCTAssertEqual(leftoverTemps(), [])
+        let half = try XCTUnwrap(during.first, "seen while it was written")
+        XCTAssertTrue(TemporaryFileSweeper.isOwn(half), half)
+        // The folder was cleaned by that run: once per folder and run, so a second time does nothing.
+        let left = folder.appendingPathComponent(half)
+        try Data("%PDF half".utf8).write(to: left)
+        TemporaryFileSweeper.sweep(in: folder, now: Date().addingTimeInterval(7200))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: left.path), "the sheet did not run the cleaner")
+    }
+
     private func leftoverTemps() -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".tmp") }
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(".") }
     }
 }

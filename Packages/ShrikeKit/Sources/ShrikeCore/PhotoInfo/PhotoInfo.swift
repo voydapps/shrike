@@ -21,9 +21,9 @@ public enum PhotoInfoError: Error, Sendable, Equatable {
     case cannotOpen
 }
 
-public struct PhotoInfo: Sendable, Hashable {
+public struct PhotoInfo: Sendable, Equatable {
 
-    public struct Coordinate: Sendable, Hashable {
+    public struct Coordinate: Sendable, Equatable {
         /// Degrees, south negative.
         public var latitude: Double
         /// Degrees, west negative.

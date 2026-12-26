@@ -21,16 +21,22 @@ final class SettingsNoticeTextTests: XCTestCase {
         XCTAssertEqual(EditingTab.usageLine(bytes: nil, limit: 0), "Backups use —.")
     }
 
+    func testSafetyCopiesAreToldApart() {
+        XCTAssertNil(EditingTab.safetyLine(bytes: 0))
+        let size = PreferencesByteFormat.string(fromBytes: 3_400_000_000)
+        XCTAssertEqual(EditingTab.safetyLine(bytes: 3_400_000_000), "Safety copies of moved photos use \(size) more. Shrike keeps each one until it is sure that the photo arrived, or until you decide about it.")
+    }
+
     func testHelpTextNamesTheLimit() {
         let limit = PreferencesByteFormat.string(fromBytes: tenGB)
-        XCTAssertTrue(EditingTab.helpText(limit: tenGB).hasSuffix("after this period or when backups use more than \(limit)."))
-        XCTAssertTrue(EditingTab.helpText(limit: 0).hasSuffix("or to meet the storage limit."))
+        XCTAssertTrue(EditingTab.helpText(limit: tenGB).hasSuffix("can go after this period, or when backups use more than \(limit). Shrike removes them the first time it makes a backup after it is opened."))
+        XCTAssertTrue(EditingTab.helpText(limit: 0).hasSuffix("can go after this period. Shrike removes them the first time it makes a backup after it is opened."))
     }
 
     func testOverLimitLine() {
         let limit = PreferencesByteFormat.string(fromBytes: tenGB)
         XCTAssertEqual(EditingTab.overLimitLine(limit: tenGB),
-                       "Over the \(limit) limit. The rest are backups of photos that still exist, so Shrike keeps them.")
+                       "Over the \(limit) limit. Shrike removes what it can the first time it makes a backup after it is opened. It keeps the backups of photos that still exist.")
         XCTAssertNil(EditingTab.overLimitLine(limit: 0))
     }
 

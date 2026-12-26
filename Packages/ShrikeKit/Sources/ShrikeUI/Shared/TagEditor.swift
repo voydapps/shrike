@@ -113,7 +113,7 @@ final class TagEditSession {
         FinderTagWriter.shared.enqueue(edits) { result in
             let failed = result.failedURLs
             Task { @MainActor in
-                for url in failed { onError(failure(url)) }
+                if !failed.isEmpty { onError(failure(failed)) }
                 landed()
             }
         }
@@ -203,7 +203,7 @@ final class TagEditSession {
             MainActor.assumeIsolated {
                 var now: [URL: [String]] = [:]
                 var edits: [FinderTagEdit] = []
-                for (url, tags) in snapshot.sorted(by: { $0.key.path < $1.key.path }) {
+                for (url, tags) in snapshot.coldSorted(by: { $0.key.path < $1.key.path }) {
                     now[url] = ledger.tags[url] ?? []
                     ledger.tags[url] = tags
                     edits.append(FinderTagEdit(url: url, change: .set(tags)))
@@ -226,8 +226,8 @@ final class TagEditSession {
         init(_ tags: [URL: [String]]) { self.tags = tags }
     }
 
-    static func failure(_ url: URL) -> String {
-        "Couldn't change the tags of “\(url.lastPathComponent)”."
+    static func failure(_ urls: [URL]) -> String {
+        "Couldn't change the tags of \(FileActionCopy.names(urls.map(\.lastPathComponent)))."
     }
 
     static func has(_ name: String, in tags: [String]) -> Bool {
@@ -412,12 +412,28 @@ enum TagsPopoverPlacement {
 
 // MARK: - Popover
 
+/// A field that takes the focus (at open, by Tab, when its window comes back) selects ALL
+/// its tokens, and the next typed tag would replace every tag of the photo.
+private final class TagTokenField: NSTokenField {
+    override func selectText(_ sender: Any?) {
+        super.selectText(sender)
+        placeCaretAfterLastToken()
+    }
+}
+
+private extension NSTokenField {
+    func placeCaretAfterLastToken() {
+        guard let editor = currentEditor() as? NSTextView else { return }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+    }
+}
+
 @MainActor
 final class TagsPopoverController: NSViewController, NSTokenFieldDelegate, NSPopoverDelegate {
 
     let session: TagEditSession
     private(set) var toggles: [TagColorToggle] = []
-    let tokenField = NSTokenField()
+    let tokenField: NSTokenField = TagTokenField()
     private(set) var heading: NSTextField?
     // Strong while shown; released in `popoverDidClose`.
     private var popover: NSPopover?
@@ -545,15 +561,8 @@ final class TagsPopoverController: NSViewController, NSTokenFieldDelegate, NSPop
         }
         tokenField.isEnabled = session.isLoaded
         tokenField.objectValue = session.commonTags
-        placeCaretAfterLastToken()
-    }
-
-    /// Setting `objectValue` while the field is being edited leaves ALL its tokens
-    /// selected, so the next typed tag replaced the colour tag the user had just
-    /// clicked. The insertion point goes after the last token.
-    private func placeCaretAfterLastToken() {
-        guard let editor = tokenField.currentEditor() as? NSTextView else { return }
-        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        // Setting `objectValue` while the field is being edited selects its tokens, too.
+        tokenField.placeCaretAfterLastToken()
     }
 
     @objc func toggleColor(_ sender: TagColorToggle) {

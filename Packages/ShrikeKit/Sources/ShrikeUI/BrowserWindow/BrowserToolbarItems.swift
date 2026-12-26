@@ -10,6 +10,7 @@
 //  the view classes so the controller's declaration stays readable.
 //
 
+import ShrikeCore
 import AppKit
 import Foundation
 import ShrikeIO
@@ -218,12 +219,6 @@ public final class BrowserFilterPopover: NSViewController {
         refresh()
     }
 
-    private func spacerView() -> NSView {
-        let v = NSView()
-        v.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        return v
-    }
-
     private func refresh() {
         guard isViewLoaded else { return }
         ratingPopup.selectItem(at: BrowserRatingChoice.menuOrder.firstIndex(of: filter.ratingChoice) ?? 0)
@@ -240,10 +235,10 @@ public final class BrowserFilterPopover: NSViewController {
         var seen = Set<String>()
         let unique = tags.filter { seen.insert($0.name.lowercased()).inserted }
         let coloured = FinderTagColor.finderMenuOrder.flatMap { color in
-            unique.filter { $0.color == color }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            unique.filter { $0.color == color }.coldSorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         let rest = unique.filter { !FinderTagColor.finderMenuOrder.contains($0.color) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .coldSorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         return coloured + rest
     }
 
@@ -272,7 +267,7 @@ public final class BrowserFilterPopover: NSViewController {
             menu.addItem(.separator())
             // A chosen tag the folder no longer has stays listed, so it can be unticked.
             var options = Self.orderedTags(tagOptions)
-            for name in filter.tags.sorted() where !options.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            for name in filter.tags.coldSorted() where !options.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
                 options.append(FinderTag(name: name))
             }
             for tag in options {

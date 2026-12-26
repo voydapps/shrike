@@ -167,8 +167,10 @@ final class TitlebarAutoHider: NSObject {
     @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {}
     @objc(mouseExited:) func mouseExited(with event: NSEvent) { pointerExited() }
 
+#if DEBUG
     /// Keys never show (or hide) the titlebar.
     func keyPressed() {}
+#endif
 
     /// Everything holding the titlebar open right now.
     func currentHolds() -> Holds {
@@ -233,11 +235,13 @@ final class TitlebarAutoHider: NSObject {
         if !wasShown { onShownChanged?(true) }
     }
 
+#if DEBUG
     /// Test seam: hides at once, as the idle timer would.
     func hideForTesting() {
         hide()
         container?.isHidden = true
     }
+#endif
 
     private func hide() {
         guard let container else { return }

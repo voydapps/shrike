@@ -11,7 +11,7 @@
 //  Prints `[thumbs] …` lines with thumbnails/sec: cold (decode), warm disk
 //  (new cache over the same folder) and warm memory. Asserts only sanity,
 //  never a speed: CI machines vary. Run with `-c release` for real numbers:
-//    swift test -c release --filter ThumbnailThroughputTests
+//    swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter ThumbnailThroughputTests
 //  SHRIKE_THUMB_BENCH_N overrides N (default 96).
 //  SHRIKE_THUMB_BENCH_FORMATS picks the formats, comma separated, from
 //  jpeg, heic, png, tiff (default jpeg). The masters are the same pixels

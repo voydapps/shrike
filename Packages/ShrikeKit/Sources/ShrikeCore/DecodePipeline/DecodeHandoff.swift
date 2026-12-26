@@ -95,8 +95,9 @@ public final class DecodeHandoff: Sendable {
                                                               priority: .visible, policy: .requiredImage)
                 let entry = try await lane.run {
                     defer { withExtendedLifetime(reservation) {} }
+                    let begun = FileRead(source.url)   // here: it may have waited for the lane
                     return try DecodeQueue.makeEntry(file: source, id: source.id,
-                                              target: targetLongEdge, preparer: preparer)
+                                              target: targetLongEdge, preparer: preparer).read(at: begun)
                         .retaining(in: resources, owner: resourceOwner, category: .displayCache)
                 }
                 finish.result.withLockUnchecked { $0 = entry }
@@ -183,8 +184,10 @@ public final class DecodeHandoff: Sendable {
     /// Test seam: number of unclaimed decodes.
     public var pendingCount: Int { entries.withLockUnchecked { $0.map.count } }
 
+#if DEBUG
     /// Test seam: number of boxes still waiting to be taken.
     public var waitableCount: Int { entries.withLockUnchecked { $0.finishes.count } }
+#endif
 }
 
 /// Process-wide bytes held by every `DecodeQueue` cache. Four windows

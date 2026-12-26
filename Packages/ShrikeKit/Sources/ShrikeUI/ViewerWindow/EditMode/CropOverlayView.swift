@@ -31,10 +31,12 @@ import ShrikeEdit
 final class CropOverlayView: NSView {
     var acceptsGeometryInput = true
 
+#if DEBUG
     /// The frame has the keyboard: the system focus ring is drawn around it.
     var hasKeyboardFocusIndication: Bool {
         window?.firstResponder === self && !isHiddenOrHasHiddenAncestor
     }
+#endif
 
     // MARK: - Inputs
 
@@ -468,7 +470,8 @@ final class CropOverlayView: NSView {
         return CGRect(x: x, y: y, width: max(right - x, 1), height: max(bottom - y, 1))
     }
 
-    var handleViewsForTesting: [CropHandleView] { handleViews }
+#if DEBUG
+#endif
 
     // MARK: - Geometry helpers
 
@@ -666,7 +669,7 @@ final class CropOverlayView: NSView {
         cropRect = clamp(screenRect, to: imageFrame)
     }
 
-    // MARK: - Test seams
+    // MARK: - Read by the edit controller
 
     internal var _cropRect: CGRect { cropRect }
     internal var _imageFrame: CGRect { imageFrame }

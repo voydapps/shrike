@@ -135,8 +135,10 @@ final class RenameSheet: NSObject, NSTextFieldDelegate {
         renameButton.isEnabled = state.canRename
     }
 
+#if DEBUG
     var errorViewForTesting: ErrorMessageView { errorView }
     var fieldForTesting: NSTextField { field }
+#endif
 
     func controlTextDidChange(_ obj: Notification) {
         apply(model.state(for: field.stringValue))

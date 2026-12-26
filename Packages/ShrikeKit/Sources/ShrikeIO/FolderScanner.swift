@@ -34,7 +34,7 @@ public enum FolderScannerError: Error, Equatable, Sendable {
     case unreadable(URL, reason: String)
 }
 
-public struct FolderScanIssue: Sendable, Hashable {
+public struct FolderScanIssue: Sendable, Equatable {
     public let url: URL
     public let reason: String
 }
@@ -42,21 +42,6 @@ public struct FolderScanResult: Sendable {
     public let groups: [ImageGroup]
     public let skipped: [FolderScanIssue]
     public var skippedCount: Int { skipped.count }
-}
-
-/// The folders on either side of a folder, in its parent, for ⌥⌘← / ⌥⌘→.
-public struct SiblingFolders: Sendable, Equatable {
-    /// The nearest earlier sibling that holds at least one image.
-    public let previous: URL?
-    /// The nearest later sibling that holds at least one image.
-    public let next: URL?
-
-    public init(previous: URL?, next: URL?) {
-        self.previous = previous
-        self.next = next
-    }
-
-    public static let none = SiblingFolders(previous: nil, next: nil)
 }
 
 public enum FolderScanner {
@@ -159,21 +144,10 @@ public enum FolderScanner {
 
     // MARK: - Sibling folders
 
-    /// The previous and next folder next to `folder` in its parent: sorted
+    /// The nearest folder before or after `folder` in its parent: sorted
     /// with `localizedStandardCompare`, skipping hidden folders, packages,
     /// symlinks and folders with no image. Checks siblings lazily, nearest
-    /// first, and stops at the first one with an image in each direction.
-    @concurrent
-    public static func siblingFolders(of folder: URL, showHidden: Bool = false) async -> SiblingFolders {
-        guard let (siblings, index) = orderedSiblings(of: folder, showHidden: showHidden) else {
-            return .none
-        }
-        let previous = firstFolderWithImage(in: siblings[..<index].reversed(), showHidden: showHidden)
-        let next = firstFolderWithImage(in: siblings[(index + 1)...], showHidden: showHidden)
-        return SiblingFolders(previous: previous, next: next)
-    }
-
-    /// One direction of `siblingFolders` (cheaper when only one is needed).
+    /// first, and stops at the first one with an image.
     @concurrent
     public static func adjacentFolder(
         of folder: URL, _ direction: Direction, showHidden: Bool = false
@@ -273,7 +247,7 @@ public enum FolderScanner {
         let anchorName = selfName ?? base.lastPathComponent
         let anchor = parent.appendingPathComponent(anchorName, isDirectory: true)
         folders.append(anchor)
-        folders.sort {
+        folders = folders.coldSorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
         guard let index = folders.firstIndex(of: anchor) else { return nil }
@@ -289,15 +263,15 @@ public enum FolderScanner {
         return nil
     }
 
-    /// Regular file, or a symlink to one (the link itself is listed; its
-    /// target is only stat-ed, never listed).
+    /// Regular file, or a symlink that ends at one (the link itself is listed;
+    /// its target is only stat-ed, never opened). A link to a pipe or a device
+    /// would block whoever reads it.
     private static func isFile(_ url: URL) -> Bool {
-        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        if values?.isRegularFile == true { return true }
-        guard values?.isSymbolicLink == true else { return false }
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-            && !isDirectory.boolValue
+        var info = stat()
+        let found = url.withUnsafeFileSystemRepresentation { path in
+            path.map { stat($0, &info) == 0 } ?? false
+        }
+        return found && info.st_mode & S_IFMT == S_IFREG
     }
 
     /// The on-disk name of `url` when it is a file directly inside

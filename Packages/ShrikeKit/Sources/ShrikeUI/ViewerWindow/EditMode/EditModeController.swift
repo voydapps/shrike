@@ -76,7 +76,7 @@ public final class EditModeController {
     }
     /// Nil until a tool is picked.
     public private(set) var currentTool: EditTool?
-    public private(set) var sourceURL: URL?
+    public internal(set) var sourceURL: URL?
     /// Size, time and inode of the source when edit mode started: Save asks
     /// first if another program changed the file since.
     private(set) var sourceStamp: FileStamp?
@@ -362,15 +362,17 @@ public final class EditModeController {
         let generation = capabilityGeneration
         let capability: EditSaveCapability
         let target: SaveTargetDecision
+        var isThere = true
         if let resolver = capabilityResolverForTesting {
             capability = await resolver(sourceURL, operations)
             target = SaveTarget.evaluate(sourceURL)
         } else {
-            (capability, target) = await Task.detached(priority: .utility) {
-                (ImageExporter.capability(for: sourceURL, operations: operations), SaveTarget.evaluate(sourceURL))
+            (capability, target, isThere) = await Task.detached(priority: .utility) {
+                (ImageExporter.capability(for: sourceURL, operations: operations), SaveTarget.evaluate(sourceURL), RealFile.isThere(sourceURL))
             }.value
         }
-        guard !Task.isCancelled, isActive, recipe === session, self.sourceURL == sourceURL,
+        // Nothing can be read of a photo that has left: what was known of it stays.
+        guard isThere, !Task.isCancelled, isActive, recipe === session, self.sourceURL == sourceURL,
               generation == capabilityGeneration,
               projectionRevision == nil || projectionRevision == pendingEditRevision else { return }
         publishChrome {
@@ -446,11 +448,6 @@ public final class EditModeController {
     /// redirect itself.
     var onSaveRequested:   (() -> Void)?
     var onSaveAsRequested: (() -> Void)?
-
-    /// Fires when the user requests a lossless JPEG rotate from inside
-    /// edit mode (e.g. ⌘R) — the window routes to the lossless rotator
-    /// with recipe-path fallthrough.
-    var onLosslessRotate: ((Int) -> Void)?
 
     // MARK: - Init
 
@@ -1051,8 +1048,10 @@ public final class EditModeController {
     private var coalesceIdleTask: Task<Void, Never>?
     /// A drag ends 500 ms after its last frame.
     static let coalesceIdle: TimeInterval = 0.5
+#if DEBUG
     /// Read-only task ownership for deterministic idle-order regression tests.
     var coalesceIdleForTesting: Task<Void, Never>? { coalesceIdleTask }
+#endif
 
     /// Recipe writes run one after another, in call order.
     private var mutationTail: Task<Void, Never>?
@@ -1267,6 +1266,7 @@ public final class EditModeController {
         }
     }
 
+#if DEBUG
     /// Test seam: the tool panel on screen.
     var _installedToolForTesting: NSView? { installedTool }
 
@@ -1277,6 +1277,7 @@ public final class EditModeController {
         await settlePendingChanges()
         await capabilityTask?.value
     }
+#endif
 
     /// Tool decisions depend on accepted recipe writes, not preview latency.
     private func settleMutations() async {
@@ -1287,7 +1288,9 @@ public final class EditModeController {
         }
     }
 
+#if DEBUG
     func waitForToolTransitionForTesting() async { await toolTransitionTask?.value }
+#endif
 
     private func settlePendingChanges() async {
         while true {
@@ -1300,6 +1303,7 @@ public final class EditModeController {
 
     // MARK: - Save helpers
 
+#if DEBUG
     /// Decide which export format to use for a given source URL. Asks
     /// `ExportFormat.inPlaceFormat(for:)` (ShrikeEdit); when the
     /// file can't be overwritten safely (RAW, GIF, PSD, multi-frame…) the
@@ -1309,6 +1313,7 @@ public final class EditModeController {
         guard let url else { return nil }
         return ExportFormat.inPlaceFormat(for: url) ?? .jpeg
     }
+#endif
 
     /// Where ⌘S writes: the original when it can be overwritten safely,
     /// otherwise `<stem>-edited.jpg` next to it.
@@ -1319,22 +1324,14 @@ public final class EditModeController {
         return url
     }
 
+#if DEBUG
     static func urlIsRAW(_ url: URL?) -> Bool {
         guard let url else { return false }
         return ImageFormat.isCameraRAW(url)
     }
+#endif
 
     // MARK: - Panel installation
-
-    private func toolDisplayName(_ tool: EditTool) -> String {
-        switch tool {
-        case .crop:   return "Crop"
-        case .rotate: return "Rotate"
-        case .resize: return "Resize"
-        case .color:  return "Color Adjust"
-        case .levels: return "Levels"
-        }
-    }
 
     private func installPanel(for tool: EditTool) {
         panelGeneration &+= 1
@@ -1635,10 +1632,12 @@ public final class EditModeController {
         }
     }
 
+#if DEBUG
     /// Test seam: waits for the Levels histogram in flight.
     func settleLevelsHistogramForTesting() async {
         await levelsHistogramTask?.value
     }
+#endif
 
     // MARK: - Tool actions
 

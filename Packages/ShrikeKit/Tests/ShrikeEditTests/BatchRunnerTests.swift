@@ -309,6 +309,25 @@ final class BatchRunnerTests: XCTestCase {
         }
     }
 
+    /// A locked or read-only file keeps old stars, or none. `{rating}` is what the user sees: the store's stars.
+    func testTheRatingInANameIsTheOneOfTheStore() async throws {
+        let store = try MetadataStore(databaseURL: root.appendingPathComponent("db/m.sqlite"), writeFileAttributes: { true })
+        let runner = BatchRunner(fileOps: FileOps(metadata: store, backups: backups, watchers: nil), backups: backups, metadata: store)
+        let urls = try ["a.jpg", "b.jpg", "c.jpg", "d.jpg"].map { try image($0) }
+        for (url, stars) in zip(urls, [2, 3]) { FileAttributes.setRating(stars, at: url) }
+        for url in urls.prefix(3) { XCTAssertEqual(chflags(url.path, UInt32(UF_IMMUTABLE)), 0) }
+        try await store.setRatings([urls[0]: 5, urls[1]: 0, urls[2]: 4])
+        for url in urls.prefix(3) { XCTAssertEqual(chflags(url.path, 0), 0) }
+        XCTAssertEqual(urls.map { FileAttributes.rating(at: $0) }, [2, 3, nil, nil], "the files could not be written")
+        let plan = BatchPlan(items: groups(urls), rename: try RenameTemplate(parsing: "{name}-{rating}"), output: .inPlace)
+        let want = ["a-5.jpg", "b-0.jpg", "c-4.jpg", "d.jpg"]
+        let shown = await runner.analyze(plan, limit: 10).rows.map(\.outputName), preview = await runner.preview(plan).map(\.outputName)
+        XCTAssertEqual(shown, want)
+        XCTAssertEqual(preview, want)
+        let result = try await drain(runner.run(plan))
+        XCTAssertEqual(result.items.compactMap { $0.finalURL?.lastPathComponent }, want)
+    }
+
     func testUnreadableMiddleRetryKeepsNameAcrossMetadataChangeAndNewFolderWithUndoReceipts() async throws {
         let a = try image("GPS.jpg"), c = try image("Gardener.jpg")
         let b = a.deletingLastPathComponent().appendingPathComponent("Coast.jpg")

@@ -185,6 +185,7 @@ public final class BrowserContentViewController: NSViewController {
         filterStrip.show(filter)
     }
 
+#if DEBUG
     /// Test seam: the list view.
     var tableViewForTesting: NSTableView { tableView }
     /// Which primaries still hold a kept size (list column) or sort value.
@@ -192,9 +193,12 @@ public final class BrowserContentViewController: NSViewController {
     func keepsSortValueForTesting(_ url: URL) -> Bool { readValues[url] != nil }
     /// Test seam: the grid / filmstrip view.
     var collectionViewForTesting: BrowserCollectionView { collectionView }
+#endif
     /// Test seam: sees what `cancelPrefetchingForItemsAt` withdraws.
     var cancelPrefetchObserverForTesting: (([any ImageSource], Int) -> Void)?
+#if DEBUG
     var gridScrollViewForTesting: NSScrollView { gridScrollView }
+#endif
     /// The view that takes the keys in this mode: the grid or the list
     /// (Esc in the search field hands focus back here).
     /// Tab / ⇧Tab from the photos: the window moves focus to the next pane.
@@ -252,8 +256,10 @@ public final class BrowserContentViewController: NSViewController {
     /// Files dropped on the content area; the Browser navigates.
     var onDropFiles: (([URL]) -> Void)?
 
+#if DEBUG
     /// Test seam: the grid background colour.
     var gridBackgroundForTesting: NSColor { containerView.fillColor }
+#endif
 
     private let gridScrollView = NSScrollView()
     /// Filmstrip mode: the big picture above the strip.
@@ -383,8 +389,10 @@ public final class BrowserContentViewController: NSViewController {
         }
     }
 
+#if DEBUG
     /// Test seams: the drop area and its border.
     var dropViewForTesting: BrowserContentContainerView { containerView }
+#endif
 
     private func configureTableView() {
         tableView.usesAlternatingRowBackgroundColors = true
@@ -505,9 +513,11 @@ public final class BrowserContentViewController: NSViewController {
         syncTableSortIndicator()   // a sorted column that was hidden or shown moves the arrow
     }
 
+#if DEBUG
     /// Test seams.
     var headerMenuForTesting: NSMenu? { tableView.headerView?.menu }
     func refreshHeaderMenuForTesting() { if let menu = tableView.headerView?.menu { refreshHeaderMenuStates(menu) } }
+#endif
 
     private func configureEmptyState() {
         emptyStateView.translatesAutoresizingMaskIntoConstraints = false
@@ -770,15 +780,17 @@ public final class BrowserContentViewController: NSViewController {
     }
 
     /// The grid's ⇧-arrow range as files, so it outlives a re-list.
-    private var gridKeyRangeURLs: (anchor: URL, lead: URL)? {
+    /// `lead` only when it is known: after a select-all it is a guess, and a
+    /// guess carried over as known made the strip jump to its last photo.
+    private var gridKeyRangeURLs: (anchor: URL, lead: URL?)? {
         guard mode != .list, isViewLoaded, let range = collectionView.keyRange,
               visibleItems.indices.contains(range.anchor.item),
               visibleItems.indices.contains(range.lead.item) else { return nil }
-        return (visibleItems[range.anchor.item].url, visibleItems[range.lead.item].url)
+        return (visibleItems[range.anchor.item].url, collectionView.hasKeyMovingEnd ? visibleItems[range.lead.item].url : nil)
     }
 
     /// Set by `setItems` for the `select(urls:)` that follows a re-list.
-    private var carriedKeyRange: (anchor: URL, lead: URL)?
+    private var carriedKeyRange: (anchor: URL, lead: URL?)?
 
     /// The anchor carried into the list from the grid; the list's own
     /// clicks move NSTableView's anchor, so it only counts while that
@@ -894,9 +906,13 @@ public final class BrowserContentViewController: NSViewController {
         onSortProgress?(nil)
     }
 
+#if DEBUG
     /// Waits for a running value read (tests).
     func waitForSortRead() async { await sortReadTask?.value }
+#endif
+#if DEBUG
     var isReadingSortValuesForTesting: Bool { sortReadTask != nil }
+#endif
 
     /// A filter keeps the selected items it still shows and
     /// drops the ones it hides, so the inspector and the status bar never
@@ -956,7 +972,7 @@ public final class BrowserContentViewController: NSViewController {
             let groups = visibleItems.map(\.group)
             let lookup = GroupLookup(groups)
             if let anchor = lookup.index(of: keyRange.anchor, in: groups, caseInsensitiveFallback: true),
-               let lead = lookup.index(of: keyRange.lead, in: groups, caseInsensitiveFallback: true),
+               let known = keyRange.lead, let lead = lookup.index(of: known, in: groups, caseInsensitiveFallback: true),
                collectionView.selectionIndexPaths.contains(IndexPath(item: anchor, section: 0)),
                collectionView.selectionIndexPaths.contains(IndexPath(item: lead, section: 0)) {
                 collectionView.restoreAnchor(IndexPath(item: anchor, section: 0), lead: IndexPath(item: lead, section: 0))
@@ -1013,8 +1029,10 @@ public final class BrowserContentViewController: NSViewController {
         updateEmptyState()
     }
 
+#if DEBUG
     /// Test seam: the content-area state on screen (nil when hidden).
     var emptyStateForTesting: BrowserEmptyState? { emptyStateView.isHidden ? nil : emptyStateView }
+#endif
 
     /// The shown folder, for the empty-folder copy. The
     /// window counts the subfolders off the main thread, asks the sidebar
@@ -1125,16 +1143,6 @@ public final class BrowserContentViewController: NSViewController {
             if tableView.selectedRowIndexes != selection {
                 tableView.selectRowIndexes(selection, byExtendingSelection: false)
             }
-        }
-    }
-
-    public func updateItem(_ updated: BrowserItem) {
-        if let i = allItems.firstIndex(where: { $0.url == updated.url }) {
-            allItems[i] = updated
-        }
-        if let i = visibleItems.firstIndex(where: { $0.url == updated.url }) {
-            visibleItems[i] = updated
-            reloadVisibleRow(index: i)
         }
     }
 
@@ -1386,8 +1394,10 @@ public final class BrowserContentViewController: NSViewController {
         }
     }
 
+#if DEBUG
     /// Waits for the list's size fill (tests).
     func waitForListDimensions() async { await listDimensionsTask?.value }
+#endif
 
     /// Whole-grid reloads (tests: a rating reloads nothing).
     private(set) var reloadCount = 0
@@ -1405,16 +1415,6 @@ public final class BrowserContentViewController: NSViewController {
             tableView.reloadData()
         }
         if mode == .filmstrip { updateFilmstripPreview() }
-    }
-
-    private func reloadVisibleRow(index: Int) {
-        switch mode {
-        case .grid, .filmstrip:
-            collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
-        case .list:
-            tableView.reloadData(forRowIndexes: IndexSet(integer: index),
-                                 columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
-        }
     }
 
     private func updateEmptyState() {
@@ -1518,10 +1518,9 @@ public final class BrowserContentViewController: NSViewController {
         case .grid, .filmstrip:
             collectionView.selectionIndexPaths = Set(indices.map { IndexPath(item: $0, section: 0) })
             if let carried,
-               let anchor = find(carried.anchor),
-               let lead = find(carried.lead) {
+               let anchor = find(carried.anchor) {
                 collectionView.restoreAnchor(IndexPath(item: anchor, section: 0),
-                                             lead: IndexPath(item: lead, section: 0))
+                                             lead: carried.lead.flatMap(find).map { IndexPath(item: $0, section: 0) })
             }
         case .list:
             tableView.selectRowIndexes(IndexSet(indices), byExtendingSelection: false)
@@ -1803,6 +1802,7 @@ public final class BrowserContentViewController: NSViewController {
     /// The Browser's destination slots, for the Copy / Move submenus.
     var destinationSlotsProvider: (() -> DestinationSlots?)?
 
+#if DEBUG
     /// The grid right-click menu (tests).
     var collectionContextMenuForTesting: NSMenu { collectionView.menu ?? NSMenu() }
 
@@ -1810,6 +1810,7 @@ public final class BrowserContentViewController: NSViewController {
     var contextMenuTitlesForTesting: [String] {
         makeCollectionContextMenu().items.map { $0.isSeparatorItem ? "—" : $0.title }
     }
+#endif
 
     /// The right-click menus' editor submenus (kept alive: a menu's
     /// delegate is weak).
@@ -2099,10 +2100,12 @@ public final class BrowserContentViewController: NSViewController {
         Task.detached(priority: .utility) { await cache.prefetch(sources, maxPixelSize: size) }
     }
 
+#if DEBUG
     /// Test seams.
     var filmstripPreviewForTesting: NSImageView { filmstripPreview }
     var filmstripStripFrameForTesting: NSRect { view.layoutSubtreeIfNeeded(); return gridScrollView.frame }
     var filmstripPreviewFrameForTesting: NSRect { view.layoutSubtreeIfNeeded(); return filmstripPreview.frame }
+#endif
 }
 
 // MARK: - NSCollectionViewDataSource
@@ -2210,6 +2213,14 @@ extension BrowserContentViewController: NSTableViewDataSource, NSTableViewDelega
         visibleItems.count
     }
 
+    /// A row that scrolled away no longer needs its thumbnail: rows on
+    /// screen would wait behind every row passed on the way.
+    public func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        for cell in rowView.subviews {
+            for case let thumbnail as ListThumbnailView in cell.subviews { thumbnail.cancelLoad() }
+        }
+    }
+
     public func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         listMaterializationStatsForTesting?.record(rowView: rowView)
     }
@@ -2231,7 +2242,7 @@ extension BrowserContentViewController: NSTableViewDataSource, NSTableViewDelega
         switch column.identifier.rawValue {
         case "col.thumb":
             listMaterializationStatsForTesting?.recordThumbnail(for: item.url)
-            let image = NSImageView()
+            let image = ListThumbnailView()
             image.translatesAutoresizingMaskIntoConstraints = false
             image.imageScaling = .scaleProportionallyUpOrDown
             image.wantsLayer = true
@@ -2247,7 +2258,7 @@ extension BrowserContentViewController: NSTableViewDataSource, NSTableViewDelega
             ])
             let cache = services.thumbnailCache
             let source = item.imageSource
-            Task { [weak image] in
+            image.loadTask = Task { [weak image] in
                 do {
                     let cg = try await cache.thumbnail(for: source, maxPixelSize: 80)
                     await MainActor.run { [weak image] in
@@ -2435,12 +2446,15 @@ final class BrowserEmptyState: NSView {
         secondary.title = title
         secondary.isHidden = action == nil
     }
-    var secondaryTitle: String? { secondary.isHidden ? nil : secondary.title }
     @objc private func secondaryPressed() { secondaryAction?() }
 
     var titleText: String { title.stringValue }
+#if DEBUG
     var subtitleText: String? { subtitle.isHidden ? nil : subtitle.stringValue }
+#endif
+#if DEBUG
     var symbolShown: Bool { !icon.isHidden }
+#endif
     var buttonTitle: String? { button.isHidden ? nil : button.title }
 
     @objc private func buttonPressed(_ sender: Any?) { action?() }
@@ -2546,4 +2560,17 @@ final class BrowserListMaterializationStats {
     }
     func recordCell() { cells += 1 }
     func recordThumbnail(for url: URL) { thumbnailRequests += 1; thumbnailURLs.insert(url) }
+}
+
+/// The List view's thumbnail. Holds its load, so it can be cancelled when
+/// the row scrolls away, or goes away without telling.
+final class ListThumbnailView: NSImageView {
+    var loadTask: Task<Void, Never>?
+
+    func cancelLoad() {
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    deinit { loadTask?.cancel() }
 }

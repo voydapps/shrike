@@ -17,6 +17,7 @@ struct GeneralTab: View {
 
 
     @EnvironmentObject private var store: PreferencesStore
+    @State private var showsMore = false
 
     // Recent-folders options cross-reference table.
     static let recentOptions: [Int] = [5, 10, 20, 50, 100]
@@ -72,7 +73,11 @@ struct GeneralTab: View {
                     Text("Zooms").tag(false)
                 }
                 Text("Hold ⌘ for the other wheel action. Pinch to zoom. Swipe to change photos.")
-                DisclosureGroup("More trackpad controls") { Text(Self.wheelHelp).fixedSize(horizontal: false, vertical: true) }
+                // Not a DisclosureGroup: only its small arrow opened, and not for VoiceOver.
+                Button { showsMore.toggle() } label: { Label("More trackpad controls", systemImage: showsMore ? "chevron.down" : "chevron.right") }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsMore ? "expanded" : "collapsed")
+                if showsMore { Text(Self.wheelHelp).fixedSize(horizontal: false, vertical: true) }
             } header: {
                 Text("Mouse and trackpad").font(.headline)
             }

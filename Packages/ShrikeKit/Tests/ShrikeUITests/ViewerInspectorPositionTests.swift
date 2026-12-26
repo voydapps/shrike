@@ -29,7 +29,7 @@ final class ViewerInspectorPositionTests: XCTestCase {
                                   services: ShrikeServices.makeDefault())
         defer { viewer.close() }
         viewer.markDisplayedForTesting(0)
-        viewer.contentRoot.setImage(SaveFlowTests.image(), index: 0, total: 3)
+        viewer.contentRoot.setImage(SaveFlowTests.image(), index: 0, total: 3, readAt: .now)
         XCTAssertEqual(viewer.contentRoot.inspectorForTesting.indexSummaryForTesting, "1 of 3")
 
         // What Save Copy does: a new file joins the list after the shown one.

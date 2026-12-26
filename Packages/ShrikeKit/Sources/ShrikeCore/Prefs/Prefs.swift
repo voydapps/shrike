@@ -14,33 +14,6 @@
 
 import Foundation
 
-// MARK: - External editor slots
-
-/// Single entry in the user-configurable external-editor registry.
-/// Encoded as JSON into `UserDefaults`.
-public struct ExternalEditorSlot: Codable, Sendable, Hashable, Identifiable {
-    public let id: UUID
-    public let name: String
-    /// Either a bundle identifier (e.g. `com.adobe.Photoshop`) or a POSIX
-    /// path to an `.app` bundle. `NSWorkspace` handles both.
-    public let bundleIdentifierOrPath: String
-    /// Optional keyboard shortcut that routes to this editor when pressed
-    /// in the viewer (`⌥⌘2` through `⌥⌘9`, etc).
-    public let shortcut: ShortcutBinding?
-
-    public init(
-        id: UUID = UUID(),
-        name: String,
-        bundleIdentifierOrPath: String,
-        shortcut: ShortcutBinding? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.bundleIdentifierOrPath = bundleIdentifierOrPath
-        self.shortcut = shortcut
-    }
-}
-
 // MARK: - Prefs namespace
 
 /// Static namespace. Every property reads / writes `ShrikeDefaults.store`
@@ -67,7 +40,6 @@ public enum Prefs {
         static let browserViewMode            = "shrike.browser.viewMode"
         static let browserListHiddenColumns   = "shrike.browser.list.hiddenColumns"
         static let scrollWheelNavigates       = "shrike.input.scrollWheelNavigates"
-        static let externalEditors            = "shrike.editors.slots"
         static let recentFoldersLimit         = "shrike.recent.foldersLimit"
         static let showHiddenFiles            = "shrike.browser.showHiddenFiles"
         static let cacheDiskCeilingBytes      = "shrike.cache.diskCeilingBytes"
@@ -95,10 +67,7 @@ public enum Prefs {
         static let editHEICQualityDefault                = "shrike.edit.heicQualityDefault"
         static let editPreserveEXIFOnSave                = "shrike.edit.preserveEXIFOnSave"
         static let editStripGPSOnSave                    = "shrike.edit.stripGPSOnSave"
-        static let editRotateUseLosslessForJPEG          = "shrike.edit.rotateUseLosslessForJPEG"
         static let editAutoCropOnFreeRotate              = "shrike.edit.autoCropOnFreeRotate"
-        static let editColorAdjustPreviewFullResAlways   = "shrike.edit.colorAdjustPreviewFullResAlways"
-        static let editTrashDirOverride                  = "shrike.edit.trashDirOverride"
 
         // File safety (backups before overwrite, metadata mirroring).
         static let backupRetentionDays                   = "shrike.backups.retentionDays"
@@ -127,7 +96,6 @@ public enum Prefs {
             browserViewMode,
             browserListHiddenColumns,
             scrollWheelNavigates,
-            externalEditors,
             recentFoldersLimit,
             showHiddenFiles,
             cacheDiskCeilingBytes,
@@ -144,10 +112,7 @@ public enum Prefs {
             editHEICQualityDefault,
             editPreserveEXIFOnSave,
             editStripGPSOnSave,
-            editRotateUseLosslessForJPEG,
             editAutoCropOnFreeRotate,
-            editColorAdjustPreviewFullResAlways,
-            editTrashDirOverride,
             backupRetentionDays,
             metadataWriteFileAttributes,
             backupMaxBytes,
@@ -263,22 +228,6 @@ public enum Prefs {
     public static var scrollWheelNavigates: Bool {
         get { defaults.object(forKey: Key.scrollWheelNavigates) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.scrollWheelNavigates) }
-    }
-
-    // MARK: External editors
-
-    public static var externalEditors: [ExternalEditorSlot] {
-        get {
-            guard let data = defaults.data(forKey: Key.externalEditors),
-                  let decoded = try? JSONDecoder().decode([ExternalEditorSlot].self, from: data)
-            else { return [] }
-            return decoded
-        }
-        set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: Key.externalEditors)
-            }
-        }
     }
 
     // MARK: Browser
@@ -407,23 +356,6 @@ public enum Prefs {
         set { defaults.set(newValue, forKey: Key.exifPanelPinnedFullscreen) }
     }
 
-    /// The three settings of the removed left tool strip. Raw
-    /// strings, kept only so a launch can delete them from the plist.
-    private static let retiredEditRailKeys = [
-        "shrike.viewer.editRail.pinnedFullscreen",
-        "shrike.viewer.editRail.visibleInWindowed",
-        "shrike.viewer.editRail.defaultOnApplied",
-    ]
-
-    /// Run at launch, before the first viewer: removes the retired keys.
-    /// Idempotent; a second call finds nothing to remove.
-    public static func removeRetiredEditRailKeys() {
-        for key in retiredEditRailKeys { defaults.removeObject(forKey: key) }
-    }
-
-    /// Test seam: the retired keys.
-    static var retiredEditRailKeysForTesting: [String] { retiredEditRailKeys }
-
     /// Cursor-idle delay (ms) before hover-revealed chrome panels fade
     /// out in fullscreen mode. Default `1500` (1.5 s). Hidden pref —
     /// not surfaced in Preferences UI; tweakable via
@@ -489,15 +421,6 @@ public enum Prefs {
             return defaults.bool(forKey: Key.editAutoCropOnFreeRotate)
         }
         set { defaults.set(newValue, forKey: Key.editAutoCropOnFreeRotate) }
-    }
-
-    /// When true, Color Adjust live preview skips the downsample-during-
-    /// drag shortcut and renders full-res on every slider frame. Hidden
-    /// escape hatch for test hardware where the downsample is visible.
-    /// Default `false`.
-    public static var editColorAdjustPreviewFullResAlways: Bool {
-        get { defaults.bool(forKey: Key.editColorAdjustPreviewFullResAlways) }
-        set { defaults.set(newValue, forKey: Key.editColorAdjustPreviewFullResAlways) }
     }
 
     // MARK: - File safety
@@ -650,22 +573,6 @@ public enum Prefs {
     /// preferences…" affordance is the sole caller today. Safe from any
     /// isolation: `UserDefaults` handles its own locking (see the
     /// file header note on `nonisolated(unsafe)`).
-    /// Keys that were removed: lossless rotate is always on, and
-    /// backups replace the trash folder override.
-    public static let retiredKeys: [String] = [
-        Key.editRotateUseLosslessForJPEG,
-        Key.editTrashDirOverride,
-    ]
-
-    /// Deletes the stored values of retired keys. Run at launch; a no-op
-    /// once they are gone.
-    public static func removeRetiredKeys(from store: UserDefaults? = nil) {
-        let target = store ?? defaults
-        for key in retiredKeys where target.object(forKey: key) != nil {
-            target.removeObject(forKey: key)
-        }
-    }
-
     public static func resetAll() {
         for key in Key.allKeys {
             defaults.removeObject(forKey: key)

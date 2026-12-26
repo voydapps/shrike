@@ -300,8 +300,10 @@ final class ThumbnailDiskStore: @unchecked Sendable {
     }
 
     // Deterministically retain a completed operation in lifetime tests.
+#if DEBUG
     func setWritesSuspendedForTesting(_ suspended: Bool) { queue.isSuspended = suspended }
     var operationsForTesting: [Operation] { queue.operations }
+#endif
 
     /// Writes queued before this call are skipped ("Clear cache").
     func cancelPendingWrites() {

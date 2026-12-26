@@ -37,18 +37,6 @@ public enum OutputDecoder {
         return try await decodeReserved(url: url, reservation: reservation)
     }
 
-    public static func decodeLeased(url: URL, resources: ImageResourceBudget = .shared,
-                                    resourceOwner: ImageResourceOwner = .init()) async throws -> DecodedImage {
-        let estimate = try await DecodeQueue.workingSet(for: FileImageSource(url: url), target: nil)
-        let reservation = try await resources.reserve(bytes: estimate, owner: resourceOwner, category: .exportWork,
-                                                      priority: .visible, policy: .oneOversizedOperation)
-        let image = try await decodeReserved(url: url, reservation: reservation)
-        return withExtendedLifetime(reservation) {
-            DecodedImage(sourceID: url.standardizedFileURL.path, image: image,
-                resourceLease: resources.retain(image: image, owner: resourceOwner, category: .editOriginal))
-        }
-    }
-
     private static func decodeReserved(url: URL, reservation: ImageWorkReservation) async throws -> CGImage {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {

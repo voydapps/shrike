@@ -27,13 +27,55 @@ enum FileActionCopy {
         return "Moved “\(FileNameFit.short(group.displayName))” to the Trash."
     }
 
-    /// "Couldn't move “x.jpg” to the Trash — the volume is read-only."
-    static func trashFailed(_ group: ImageGroup, error: any Error) -> String {
-        let base = "Couldn't move “\(FileNameFit.short(group.displayName))” to the Trash"
-        if let ops = error as? FileOpsError, let reason = reason(for: ops) {
-            return "\(base) — \(reason)."
+    typealias Failure = (group: ImageGroup, error: any Error)
+
+    /// "“a.jpg”", "“a.jpg” and “b.jpg”", "“a.jpg” and 2 more".
+    static func names(_ names: [String]) -> String {
+        let first = names.first.map { "“\(FileNameFit.short($0))”" } ?? ""
+        switch names.count {
+        case ...1: return first
+        case 2: return "\(first) and “\(FileNameFit.short(names[1]))”"
+        default: return "\(first) and \(names.count - 1) more"
         }
-        return "\(base)."
+    }
+
+    /// One sentence for all of them, with the reason, or that of the first when
+    /// they differ.
+    private static func failed(_ failures: [Failure], _ verb: String, _ tail: String = "") -> String {
+        var all: [String] = [], first: (name: String, reason: String)?, isOne = true
+        for (group, error) in failures {
+            all.append(group.displayName)
+            var reason = (error as? FileOpsError)?.failureReason.flatMap { $0.isEmpty ? nil : $0 }
+            // The photo is named before.
+            if let named = reason, let url = (error as? FileOpsError)?.url, named.hasPrefix("“\(url.lastPathComponent)” ") {
+                reason = "it " + named.dropFirst(url.lastPathComponent.count + 3)
+            }
+            if first == nil, let reason { first = (group.displayName, reason); isOne = all.count == 1 }
+            if reason != first?.reason { isOne = false }
+        }
+        let base = "Couldn't \(verb) \(names(all))\(tail)"
+        guard var first else { return base + "." }
+        if isOne, all.count > 1, first.reason.hasPrefix("it is ") {
+            first.reason = "they are " + first.reason.dropFirst(6).replacingOccurrences(of: " it ", with: " them ")
+        }
+        return isOne ? "\(base) — \(first.reason)." : "\(base). “\(FileNameFit.short(first.name))”: \(first.reason)."
+    }
+
+    /// "Couldn't move “x.jpg” to the Trash — the volume is read-only."
+    static func trashFailed(_ failures: [Failure]) -> String { failed(failures, "move", " to the Trash") }
+    static func trashFailed(_ group: ImageGroup, error: any Error) -> String { trashFailed([(group, error)]) }
+
+    /// After an Undo of a Trash: what came back, and what did not.
+    static func putBack(_ result: RestoreResult) -> ToastContent {
+        let photos = result.photos
+        var gone: [String] = [], others: [Failure] = []
+        for failure in result.failures {
+            if case .notFound = failure.error { gone.append(failure.group.displayName) } else { others.append((failure.group, failure.error)) }
+        }
+        var text = photos.count == 1 ? putBack(original: photos[0].source, restored: photos[0].now) : "Put back \(photos.count) photos."
+        if !gone.isEmpty { text += gone.count == 1 ? " \(names(gone)) is no longer in the Trash." : " \(gone.count) photos are no longer in the Trash." }
+        if !others.isEmpty { text += " " + failed(others, "put back") }
+        return ToastContent(text, kind: result.failures.isEmpty ? .text : .error)
     }
 
     /// "Put back “DSC_0042.jpg”." or "Put back as “DSC_0042 2.jpg”."
@@ -70,26 +112,22 @@ enum FileActionCopy {
     }
 
     /// After the permanent-delete alert's Delete fails.
-    static func deleteFailed(_ group: ImageGroup, error: any Error) -> String {
-        let base = "Couldn't delete “\(FileNameFit.short(group.displayName))”"
-        if let ops = error as? FileOpsError, let reason = reason(for: ops) {
-            return "\(base) — \(reason)."
-        }
-        return "\(base)."
-    }
+    static func deleteFailed(_ failures: [Failure]) -> String { failed(failures, "delete") }
+    static func deleteFailed(_ group: ImageGroup, error: any Error) -> String { deleteFailed([(group, error)]) }
 
     static func noLongerInTrash(_ name: String) -> String {
         "Couldn't undo — “\(FileNameFit.short(name))” is no longer in the Trash."
     }
 
-    static func reason(for error: FileOpsError) -> String? {
-        switch error {
-        case .readOnlyVolume: return "the volume is read-only"
-        case .permissionDenied: return "you don't have permission"
-        case .notFound: return "the file no longer exists"
-        default: return nil
-        }
+    /// Undo of a Trash that failed: gone from there, or the real reason.
+    static func putBackFailed(_ name: String, error: any Error) -> String {
+        if case .notFound? = error as? FileOpsError { return noLongerInTrash(name) }
+        guard let reason = ErrorReason.sentence(error) else { return "Couldn't put back “\(FileNameFit.short(name))”." }
+        return "Couldn't put back “\(FileNameFit.short(name))”. \(reason)"
     }
+
+    /// For after a dash: "the disk is read-only".
+    static func reason(for error: FileOpsError) -> String? { error.failureReason }
 }
 
 /// End-of-folder cue state.
@@ -201,6 +239,7 @@ extension ViewerWindow {
         subtitle = WindowTitles.viewerSubtitle(index: item.listIndex, total: list.count, pixelSize: nil)
         let expected = item
         let sizeReader = headerPixelSizeReaderForTesting
+        sizeReadOf = contentRoot.pictureReadAt.stamp
         Task { @MainActor [weak self] in
             let size = await Task.detached(priority: .utility) {
                 sizeReader?(url) ?? WindowTitles.headerPixelSize(of: url)
@@ -288,11 +327,13 @@ extension ViewerWindow {
     @objc public func undo(_ sender: Any?) { performUndo() }
     @objc public func redo(_ sender: Any?) { performRedo() }
 
+#if DEBUG
     /// Test seam.
     var undoManagerForTesting: UndoManager { windowUndoManager }
 
     /// Test seam: marks `index` as displayed without a decode.
-    func markDisplayedForTesting(_ index: Int) { markDisplayed(index) }
+    func markDisplayedForTesting(_ index: Int) { contentRoot.pictureReadAt = FileRead(list[index]?.primary); markDisplayed(index) }
+#endif
 
     // MARK: - Folder navigation
 
@@ -352,9 +393,8 @@ extension ViewerWindow {
     func handleEdgeOfFolder(_ direction: FolderScanner.Direction, fromSwipe: Bool = false) -> Bool {
         let count = list.count
         guard count > 0 else { return false }
-        let atEdge = direction == .next
-            ? intent.currentIndex >= count - 1
-            : intent.currentIndex <= 0
+        let cursor = intent.currentIndex + stepsWaiting
+        let atEdge = direction == .next ? cursor >= count - 1 : cursor <= 0
         guard atEdge else {
             if !fromSwipe { endOfFolderCue = nil }
             return false

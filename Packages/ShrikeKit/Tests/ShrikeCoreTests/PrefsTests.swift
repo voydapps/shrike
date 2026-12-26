@@ -41,7 +41,6 @@ final class PrefsTests: XCTestCase {
         XCTAssertEqual(Prefs.maxDisplayLongEdge, 4096)
         XCTAssertTrue(Prefs.viewerPositionOverlayAutoHides,
                       "position pill auto-hides by default (spec 24 §1.2); holding it open is opt-in")
-        XCTAssertEqual(Prefs.externalEditors, [])
 
         // Filmstrip + chrome keys.
         XCTAssertTrue(Prefs.filmstripVisibleInWindowed,
@@ -57,7 +56,6 @@ final class PrefsTests: XCTestCase {
         XCTAssertTrue(Prefs.editPreserveEXIFOnSave)
         XCTAssertFalse(Prefs.editStripGPSOnSave)
         XCTAssertTrue(Prefs.editAutoCropOnFreeRotate)
-        XCTAssertFalse(Prefs.editColorAdjustPreviewFullResAlways)
     }
 
     // MARK: - JSON round-trip — ShortcutPreset
@@ -68,29 +66,6 @@ final class PrefsTests: XCTestCase {
 
         Prefs.shortcutPreset = .macNative
         XCTAssertEqual(Prefs.shortcutPreset, .macNative)
-    }
-
-    // MARK: - JSON round-trip — [ExternalEditorSlot]
-
-    func testExternalEditors_roundtrip() {
-        let slot1 = ExternalEditorSlot(
-            name: "Photoshop",
-            bundleIdentifierOrPath: "com.adobe.Photoshop",
-            shortcut: ShortcutBinding(key: "e", modifiers: [.command], context: .viewer)
-        )
-        let slot2 = ExternalEditorSlot(
-            name: "Pixelmator Pro",
-            bundleIdentifierOrPath: "/Applications/Pixelmator Pro.app",
-            shortcut: nil
-        )
-        Prefs.externalEditors = [slot1, slot2]
-
-        let decoded = Prefs.externalEditors
-        XCTAssertEqual(decoded.count, 2)
-        XCTAssertEqual(decoded[0].name, "Photoshop")
-        XCTAssertEqual(decoded[0].shortcut?.key, "e")
-        XCTAssertEqual(decoded[1].name, "Pixelmator Pro")
-        XCTAssertNil(decoded[1].shortcut)
     }
 
     // MARK: - Integer prefs
@@ -157,23 +132,6 @@ final class PrefsTests: XCTestCase {
         XCTAssertFalse(Prefs.exifPanelPinnedFullscreen)
     }
 
-    /// Spec 26 §4.1: the three keys of the removed tool strip are deleted at
-    /// launch; a second call is harmless; other settings are untouched.
-    func testRemoveRetiredEditRailKeys_clearsAllThreeAndIsIdempotent() {
-        let keys = Prefs.retiredEditRailKeysForTesting
-        XCTAssertEqual(keys.count, 3)
-        for key in keys { ShrikeDefaults.store.set(true, forKey: key) }
-        Prefs.filmstripPinnedFullscreen = true
-        defer { Prefs.filmstripPinnedFullscreen = false }
-
-        Prefs.removeRetiredEditRailKeys()
-        for key in keys { XCTAssertNil(ShrikeDefaults.store.object(forKey: key), key) }
-        XCTAssertTrue(Prefs.filmstripPinnedFullscreen, "other settings stay")
-
-        Prefs.removeRetiredEditRailKeys()
-        for key in keys { XCTAssertNil(ShrikeDefaults.store.object(forKey: key), key) }
-    }
-
     func testChromeFadeOutDelayMs_roundtripAndClamp() {
         Prefs.chromeFadeOutDelayMs = 100
         XCTAssertEqual(Prefs.chromeFadeOutDelayMs, 100)
@@ -215,24 +173,10 @@ final class PrefsTests: XCTestCase {
         Prefs.editPreserveEXIFOnSave = false
         Prefs.editStripGPSOnSave = true
         Prefs.editAutoCropOnFreeRotate = false
-        Prefs.editColorAdjustPreviewFullResAlways = true
 
         XCTAssertFalse(Prefs.editPreserveEXIFOnSave)
         XCTAssertTrue(Prefs.editStripGPSOnSave)
         XCTAssertFalse(Prefs.editAutoCropOnFreeRotate)
-        XCTAssertTrue(Prefs.editColorAdjustPreviewFullResAlways)
-    }
-
-    func testRetiredKeys_areDeletedOnce() {
-        let d = makeTestDefaults()
-        d.set(false, forKey: "shrike.edit.rotateUseLosslessForJPEG")
-        d.set("/tmp/x", forKey: "shrike.edit.trashDirOverride")
-        d.set(true, forKey: "shrike.edit.stripGPSOnSave")
-        Prefs.removeRetiredKeys(from: d)
-        XCTAssertNil(d.object(forKey: "shrike.edit.rotateUseLosslessForJPEG"))
-        XCTAssertNil(d.object(forKey: "shrike.edit.trashDirOverride"))
-        XCTAssertNotNil(d.object(forKey: "shrike.edit.stripGPSOnSave"))
-        Prefs.removeRetiredKeys(from: d)   // second run: no-op
     }
 
     // MARK: - Selected preferences tab
@@ -254,9 +198,6 @@ final class PrefsTests: XCTestCase {
         Prefs.shortcutPreset = .fastStoneCompat
         Prefs.thumbnailSizePt = 256
         Prefs.scrollWheelNavigates = false
-        Prefs.externalEditors = [
-            ExternalEditorSlot(name: "X", bundleIdentifierOrPath: "/A.app", shortcut: nil)
-        ]
         Prefs.recentFoldersLimit = 50
         Prefs.showHiddenFiles = true
         Prefs.cacheDiskCeilingBytes = 2 * 1024 * 1024 * 1024
@@ -274,7 +215,6 @@ final class PrefsTests: XCTestCase {
         Prefs.editPreserveEXIFOnSave = false
         Prefs.editStripGPSOnSave = true
         Prefs.editAutoCropOnFreeRotate = false
-        Prefs.editColorAdjustPreviewFullResAlways = true
 
         Prefs.resetAll()
 
@@ -282,7 +222,6 @@ final class PrefsTests: XCTestCase {
         XCTAssertEqual(Prefs.shortcutPreset, .macNative)
         XCTAssertEqual(Prefs.thumbnailSizePt, 180)
         XCTAssertTrue(Prefs.scrollWheelNavigates)   // "Changes image" is the default
-        XCTAssertEqual(Prefs.externalEditors, [])
         XCTAssertEqual(Prefs.recentFoldersLimit, 20)
         XCTAssertFalse(Prefs.showHiddenFiles)
         XCTAssertEqual(Prefs.cacheDiskCeilingBytes, 512 * 1024 * 1024)
@@ -300,7 +239,6 @@ final class PrefsTests: XCTestCase {
         XCTAssertTrue(Prefs.editPreserveEXIFOnSave)
         XCTAssertFalse(Prefs.editStripGPSOnSave)
         XCTAssertTrue(Prefs.editAutoCropOnFreeRotate)
-        XCTAssertFalse(Prefs.editColorAdjustPreviewFullResAlways)
 
         // Every underlying UserDefaults key should be physically absent.
         for k in Prefs.Key.allKeys {

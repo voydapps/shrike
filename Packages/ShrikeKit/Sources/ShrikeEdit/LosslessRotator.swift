@@ -13,9 +13,10 @@
 //    2. New orientation = current ∘ op (D4 table in Orientation.swift).
 //    3. Copy the image source to a temp file in the same folder with the
 //       new orientation (EXIF, TIFF and XMP orientation all updated).
-//    4. Back up the original (BackupStore, reason .rotate). No backup →
+//    4. Stop when another app changed the file since step 1.
+//    5. Back up the original (BackupStore, reason .rotate). No backup →
 //       no overwrite.
-//    5. Atomic replace over the original.
+//    6. Check again, then atomic replace over the original.
 //
 
 import CoreGraphics
@@ -38,15 +39,76 @@ public enum LosslessRotateError: Error, Sendable, Equatable {
     case atomicReplaceFailed(underlying: String)
     /// ImageIO couldn't copy the source with the new orientation.
     case transformFailed(underlying: String)
+    /// The photo's folder can't be written: found by error code.
+    case permissionDenied
+    case readOnlyDisk
+    case diskFull
+    /// Another app changed the photo while it was being rotated; its version was kept.
+    case changedMeanwhile
+}
+
+/// What the user reads: a full sentence, and the same as a phrase for after a colon.
+extension LosslessRotateError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedFormat: return "This kind of file can't be rotated without losing quality."
+        case .sourceMissing: return "The photo no longer exists."
+        case .backupFailed: return "The photo was not rotated, because \(failureReason ?? "it could not be backed up")."
+        case .atomicReplaceFailed: return "The rotated photo could not be saved."
+        case .transformFailed: return "The photo could not be rotated."
+        case .permissionDenied: return "You don't have permission to change this photo."
+        case .readOnlyDisk: return "The photo is on a read-only disk."
+        case .diskFull: return "The disk is full."
+        case .changedMeanwhile: return "The photo was changed while Shrike was rotating it. It was not rotated."
+        }
+    }
+
+    public var failureReason: String? {
+        switch self {
+        case .unsupportedFormat: return "this kind of file can't be rotated without losing quality"
+        case .sourceMissing: return "the file no longer exists"
+        case .backupFailed(let text): return text.hasPrefix("insufficientSpace(")        // our own case name
+            ? "the disk with Shrike's backups is full" : "Shrike could not back it up"
+        case .atomicReplaceFailed: return "the rotated photo could not be saved"
+        case .transformFailed: return "the file could not be rewritten"
+        case .permissionDenied: return "you don't have permission"
+        case .readOnlyDisk: return "the disk is read-only"
+        case .diskFull: return "the disk is full"
+        case .changedMeanwhile: return "the photo was changed at the same moment"
+        }
+    }
+
+    /// The plain cause behind a failed write, else `other`.
+    static func write(_ error: any Error, _ url: URL, else other: LosslessRotateError) -> LosslessRotateError {
+        switch FileOps.map(error, url: url) {
+        case .permissionDenied: return .permissionDenied
+        case .readOnlyVolume: return .readOnlyDisk
+        case .diskFull: return .diskFull
+        default: return other
+        }
+    }
 }
 
 /// What a lossless rotate did — enough for an Undo button.
-public struct LosslessRotateResult: Sendable, Equatable {
+/// A class, like `BatchItemResult`: every field is a constant.
+public final class LosslessRotateResult: Sendable, Equatable {
     public let url: URL
     public let oldOrientation: ExifOrientation
     public let newOrientation: ExifOrientation
     /// Copy of the file as it was before the rotate.
     public let backup: BackupRecord
+
+    init(url: URL, oldOrientation: ExifOrientation, newOrientation: ExifOrientation, backup: BackupRecord) {
+        self.url = url
+        self.oldOrientation = oldOrientation
+        self.newOrientation = newOrientation
+        self.backup = backup
+    }
+
+    public static func == (a: LosslessRotateResult, b: LosslessRotateResult) -> Bool {
+        a.url == b.url && a.oldOrientation == b.oldOrientation && a.newOrientation == b.newOrientation
+            && a.backup == b.backup
+    }
 }
 
 /// Lossless (metadata-only) rotator for JPEG, HEIC/HEIF, TIFF and PNG.
@@ -54,8 +116,19 @@ public actor LosslessRotator {
 
     private let backupStore: BackupStore
 
+    /// Test seams: run just before the backup, and between the backup and the replace.
+    private let beforeBackup: (@Sendable (URL) throws -> Void)?
+    private let beforeCommit: (@Sendable (URL) throws -> Void)?
+
     public init(backupStore: BackupStore = BackupStore.shared) {
+        self.init(backupStore: backupStore, beforeBackup: nil, beforeCommit: nil)
+    }
+
+    init(backupStore: BackupStore, beforeBackup: (@Sendable (URL) throws -> Void)? = nil,
+         beforeCommit: (@Sendable (URL) throws -> Void)?) {
         self.backupStore = backupStore
+        self.beforeBackup = beforeBackup
+        self.beforeCommit = beforeCommit
     }
 
     // MARK: - Capability
@@ -94,12 +167,17 @@ public actor LosslessRotator {
 
     /// Apply `op` to the displayed image by rewriting the orientation tag.
     @discardableResult
-    public func apply(_ op: OrientationOp, to url: URL) async throws -> LosslessRotateResult {
+    public func apply(_ op: OrientationOp, to shownURL: URL) async throws -> LosslessRotateResult {
+        // Through a symbolic link the real photo is rotated, next to where it is; the link stays.
+        let url = SymbolicLink.realFile(of: shownURL)
         let activeWork = ActiveWork.shared.begin(kind: .rotateWrite, detail: url.lastPathComponent)
         defer { ActiveWork.shared.end(activeWork) }
         try Task.checkCancellation()
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { throw LosslessRotateError.sourceMissing }
+        try FileOps.checkCanChange(url)
+        NetworkDate.settle(url)
+        let asRead = FileStamp(of: url)       // taken before the first byte is read
         guard Self.isSupported(url),
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src)
@@ -115,7 +193,11 @@ public actor LosslessRotator {
         defer { try? fm.removeItem(at: tmp) }
 
         guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else {
-            throw LosslessRotateError.transformFailed(underlying: "destination create failed")
+            // ImageIO doesn't say why; the usual reason is a folder that can't be written.
+            let folder = url.deletingLastPathComponent()
+            let code = access(folder.path, W_OK) == 0 ? 0 : errno
+            throw LosslessRotateError.write(NSError(domain: NSPOSIXErrorDomain, code: Int(code)), folder,
+                                            else: .transformFailed(underlying: "destination create failed"))
         }
         let options: [CFString: Any] = [
             kCGImageDestinationOrientation: new.rawValue,
@@ -123,8 +205,8 @@ public actor LosslessRotator {
         ]
         var cfError: Unmanaged<CFError>?
         guard CGImageDestinationCopyImageSource(dest, src, options as CFDictionary, &cfError) else {
-            let msg = cfError.map { "\($0.takeRetainedValue())" } ?? "unknown"
-            throw LosslessRotateError.transformFailed(underlying: msg)
+            guard let error = cfError?.takeRetainedValue() else { throw LosslessRotateError.transformFailed(underlying: "unknown") }
+            throw LosslessRotateError.write(error, url, else: .transformFailed(underlying: "\(error)"))
         }
         // Belt and braces: the written file must carry the new tag.
         guard let check = CGImageSourceCreateWithURL(tmp as CFURL, nil),
@@ -134,23 +216,37 @@ public actor LosslessRotator {
             throw LosslessRotateError.transformFailed(underlying: "orientation not written")
         }
         try Task.checkCancellation()
+        // The backup is copied and compared before the turn; `backup` checks it again.
+        var ready = FileStamp(of: url) == asRead ? try? await backupStore.prepareBackup(url) : nil
+        defer { if let ready { backupStore.discard(ready) } }
+        await FileWorkGate.shared.enter(.rotate, at: url)
+        defer { FileWorkGate.shared.leave() }
+        try beforeBackup?(url)
+        guard FileStamp(of: url) == asRead else { throw LosslessRotateError.changedMeanwhile }
 
         let record: BackupRecord
         do {
-            record = try await backupStore.backup(url, reason: .rotate)
+            let copy = ready
+            ready = nil
+            record = try await backupStore.backup(url, using: copy, reason: .rotate)
         } catch {
+            guard FileStamp(of: url) == asRead else { throw LosslessRotateError.changedMeanwhile }
             throw LosslessRotateError.backupFailed(underlying: "\(error)")
         }
 
         try Task.checkCancellation()
+        try beforeCommit?(url)
+        // Again: a version saved during the backup is in no backup.
+        guard FileStamp(of: url) == asRead else { throw LosslessRotateError.changedMeanwhile }
 
         do {
-            _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            try FileOps.replace(url, with: tmp)
         } catch {
-            throw LosslessRotateError.atomicReplaceFailed(underlying: "\(error)")
+            if let lost = await backupStore.bringBackIfGone(record) { throw lost }
+            throw LosslessRotateError.write(error, url, else: .atomicReplaceFailed(underlying: "\(error)"))
         }
         await backupStore.noteWritten(url)   // the chain applies only while the file looks like this
-        return LosslessRotateResult(url: url, oldOrientation: old, newOrientation: new, backup: record)
+        return LosslessRotateResult(url: shownURL, oldOrientation: old, newOrientation: new, backup: record)
     }
 
     /// Undo a rotate by restoring the pre-rotate backup (byte-exact). Returns how many photos' backup

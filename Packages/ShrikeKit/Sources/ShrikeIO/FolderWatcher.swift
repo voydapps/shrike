@@ -37,6 +37,7 @@
 //
 
 import Foundation
+import ShrikeCore
 import CoreServices
 import Darwin
 
@@ -210,6 +211,9 @@ public final class FolderWatcher: Sendable {
     func invokeTerminationForTesting() {
         core.invokeTerminationForTesting()
     }
+
+    /// Test seam: what the system would report, told at once. Name and file ID of each event.
+    func reportForTesting(_ renamed: [(name: String, id: UInt64)]) { core.reportForTesting(renamed) }
     #endif
 
     deinit {
@@ -300,6 +304,13 @@ private final class FolderWatcherCore: @unchecked Sendable {
 
     func invokeTerminationForTesting() {
         continuation.onTermination?(.cancelled)
+    }
+
+    func reportForTesting(_ renamed: [(name: String, id: UInt64)]) {
+        onQueue {
+            pending = renamed.map { RawEvent(path: canonicalRoot + "/" + $0.name, flags: FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed), fileID: $0.id) }
+            flush()
+        }
     }
     #endif
 
@@ -482,7 +493,7 @@ private final class FolderWatcherCore: @unchecked Sendable {
         if events.contains(where: { $0.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged) != 0 }),
            let folderEvent = checkRoot() {
             change.folderEvent = folderEvent
-            change.removed = known.sorted().map { folder.appendingPathComponent($0) }
+            change.removed = known.coldSorted().map { folder.appendingPathComponent($0) }
             known.removeAll()
             continuation.yield(change)
             stopOnQueue()
@@ -496,8 +507,8 @@ private final class FolderWatcherCore: @unchecked Sendable {
             let now = listChildren()
             let added = now.subtracting(known)
             let removed = known.subtracting(now)
-            change.added = added.sorted().map { folder.appendingPathComponent($0) }
-            change.removed = removed.sorted().map { folder.appendingPathComponent($0) }
+            change.added = added.coldSorted().map { folder.appendingPathComponent($0) }
+            change.removed = removed.coldSorted().map { folder.appendingPathComponent($0) }
             reported.formUnion(added)
             reported.formUnion(removed)
             known = now
@@ -519,7 +530,7 @@ private final class FolderWatcherCore: @unchecked Sendable {
         // Deterministic order: by first appearance.
         let pairs = renameHalves.values
             .filter { indices in Set(indices.map { events[$0].path }).count >= 2 }
-            .sorted { $0[0] < $1[0] }
+            .coldSorted { $0[0] < $1[0] }
         for indices in pairs {
             let fromPath = events[indices.first!].path
             // Last half that differs from the source path is the destination.
@@ -535,7 +546,16 @@ private final class FolderWatcherCore: @unchecked Sendable {
 
             let fromName = childName(of: from)
             let toName = childName(of: to)
+            // Another file has the old name now (a swap, or every name moved
+            // on by one): that name is not removed, it has changed.
+            func left(_ name: String) {
+                if lstatExists(from) { modifiedNames.append(name) } else { removedNames.append(name); known.remove(name) }
+            }
             switch (fromName, toName) {
+            case let (f?, t?) where f != t && known.contains(f) && isOneFile(from, to):
+                renames.append((f, t))
+                known.remove(f)
+                known.insert(t)
             case let (f?, t?):
                 let fromKnown = known.contains(f)
                 let toKnown = known.contains(t)
@@ -543,22 +563,25 @@ private final class FolderWatcherCore: @unchecked Sendable {
                 if toKnown {
                     // Atomic replace onto an existing name (our own saves).
                     if toExists { modifiedNames.append(t) } else { removedNames.append(t); known.remove(t) }
-                    if fromKnown && f != t { removedNames.append(f); known.remove(f) }
+                    if fromKnown && f != t { left(f) }
                 } else if !fromKnown {
                     // Temp file created and renamed within this batch.
                     if toExists { addedNames.append(t); known.insert(t) }
+                } else if toExists, lstatExists(from) {
+                    modifiedNames.append(f)
+                    addedNames.append(t)
+                    known.insert(t)
                 } else if toExists {
                     renames.append((f, t))
                     known.remove(f)
                     known.insert(t)
                 } else {
                     // Renamed and then deleted before we looked.
-                    removedNames.append(f)
-                    known.remove(f)
+                    left(f)
                 }
             case let (f?, nil):
                 // Moved out of the folder (or to a hidden / nested name).
-                if known.contains(f) { removedNames.append(f); known.remove(f) }
+                if known.contains(f) { left(f) }
             case let (nil, t?):
                 // Moved in from elsewhere.
                 if lstatExists(to) {
@@ -604,7 +627,7 @@ private final class FolderWatcherCore: @unchecked Sendable {
 
         change.added += addedNames.map { folder.appendingPathComponent($0) }
         change.removed += removedNames.map { folder.appendingPathComponent($0) }
-        change.modified += modifiedNames.map { folder.appendingPathComponent($0) }
+        change.modified += Set(modifiedNames).map { folder.appendingPathComponent($0) }
         change.renamed = renames.map {
             FolderChange.Rename(from: folder.appendingPathComponent($0.0), to: folder.appendingPathComponent($0.1))
         }
@@ -676,6 +699,15 @@ private final class FolderWatcherCore: @unchecked Sendable {
         }
         if options.includeHiddenFiles { return Set(names) }
         return Set(names.lazy.filter { !$0.hasPrefix(".") })
+    }
+
+    /// Only upper and lower case differ, and both names lead to one file. When it has other names, too, the folder's
+    /// list tells whether the old one is one of them. (The two ways to write an accent are one name everywhere here.)
+    private func isOneFile(_ from: String, _ to: String) -> Bool {
+        var a = stat(), b = stat()
+        guard CanonicalPath.fold(from) == CanonicalPath.fold(to), lstat(from, &a) == 0, lstat(to, &b) == 0,
+              a.st_dev == b.st_dev, a.st_ino == b.st_ino else { return false }
+        return a.st_nlink == 1 || childName(of: from).map(listChildren().contains) != true
     }
 
     private func lstatExists(_ path: String) -> Bool {

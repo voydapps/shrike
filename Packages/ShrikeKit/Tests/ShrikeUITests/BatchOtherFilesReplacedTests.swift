@@ -46,7 +46,7 @@ final class BatchOtherFilesReplacedTests: XCTestCase {
     }
 
     /// The analysis lists Replace targets beyond the first preview rows.
-    func testAnalysisListsReplaceTargetsForTheWholeQueue() throws {
+    func testAnalysisListsReplaceTargetsForTheWholeQueue() async throws {
         let dir = TestScratch.directory.appendingPathComponent("shrike-replace-all-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -60,7 +60,7 @@ final class BatchOtherFilesReplacedTests: XCTestCase {
                              rename: try RenameTemplate(parsing: "{name}_x"), output: .inPlace, onConflict: .replace)
         let backups = BackupStore(root: dir.appendingPathComponent("_backups"), retentionDays: { 30 })
         let runner = BatchRunner(fileOps: FileOps(metadata: nil, backups: backups, watchers: nil), backups: backups)
-        let analysis = runner.analyze(plan, limit: 2)
+        let analysis = await runner.analyze(plan, limit: 2)
         XCTAssertEqual(analysis.rows.count, 2)
         let names: Set<String> = Set(analysis.replaceTargets.map { $0.lastPathComponent })
         XCTAssertEqual(names, Set((0..<5).map { "p\($0)_x.jpg" }))

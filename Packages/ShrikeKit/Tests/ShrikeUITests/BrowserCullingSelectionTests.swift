@@ -189,6 +189,7 @@ final class BrowserCullingSelectionTests: XCTestCase {
         browser.perform(.compare)
         let compare = try XCTUnwrap(CompareWindow.current)
         compare.focus(0)
+        await compare.waitUntilSeen()
         compare.keyDown(with: Self.three)
         await compare.waitForCullingWrites()
         XCTAssertEqual(item(browser, "a.jpg")?.rating, 3, "the rating reaches the Browser")

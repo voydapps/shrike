@@ -79,7 +79,6 @@ public struct DecodeTimePredictor: Sendable {
         .bmp:   0.080,
         .raw:   0.300,
         .psd:   0.200,
-        .pdf:   0.150,
         .other: 0.150,
     ]
 

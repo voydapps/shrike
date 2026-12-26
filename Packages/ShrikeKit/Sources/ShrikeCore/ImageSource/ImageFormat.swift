@@ -38,7 +38,6 @@ public enum ImageFormat: String, Sendable, Hashable, CaseIterable {
     case bmp
     case raw
     case psd
-    case pdf
     case other
 
     /// Classify a file URL by its path extension. Lowercase-compares
@@ -125,9 +124,6 @@ public enum ImageFormat: String, Sendable, Hashable, CaseIterable {
 
         // Photoshop
         "psd": .psd,
-
-        // PDF (we render first page as an image).
-        "pdf": .pdf,
     ]
 
     // MARK: - Capability hints
@@ -159,13 +155,13 @@ public enum ImageFormat: String, Sendable, Hashable, CaseIterable {
     ///     preview on those is a worse failure mode than the cost of
     ///     one ImageIO log entry on a plain non-preview TIFF.
     ///   * Everything else (`.png`, `.gif`, `.bmp`, `.webp`, `.avif`,
-    ///     `.psd`, `.pdf`, `.other`) — no embedded preview convention.
+    ///     `.psd`, `.other`) — no embedded preview convention.
     ///     Skip the call.
     public var hasEmbeddedPreview: Bool {
         switch self {
         case .jpeg, .heic, .raw, .tiff:
             return true
-        case .png, .gif, .bmp, .webp, .avif, .psd, .pdf, .other:
+        case .png, .gif, .bmp, .webp, .avif, .psd, .other:
             return false
         }
     }
@@ -274,10 +270,12 @@ extension ImageFormat {
     public static let companionExtensions: Set<String> =
         Set(["xmp", "aae", "mov"]).union(companionOnlyRAWExtensions)
 
+#if DEBUG
     /// Extensions a folder scan should pick up before grouping:
     /// `supportedExtensions` ∪ `companionExtensions`.
     public static let folderScanExtensions: Set<String> =
         supportedExtensions.union(companionExtensions)
+#endif
 
     /// True when ImageIO on this Mac can decode files of `type`: the type
     /// is an image and is (or conforms to) one ImageIO lists.

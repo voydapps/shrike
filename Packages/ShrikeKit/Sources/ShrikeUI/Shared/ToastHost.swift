@@ -20,6 +20,7 @@
 //
 
 import AppKit
+import ShrikeIO
 import ShrikeCore
 
 /// What a toast says and how long it stays.
@@ -50,6 +51,8 @@ public struct ToastContent: Equatable, Sendable {
     /// from its title and the message.
     public var actionAccessibilityLabel: String?
     public var actionTooltip: String?
+    /// It says where a photo is now, in words or with a button that leads there.
+    var saysWhere: Bool { actionTitle != nil || message.contains("Shrike's backups") }
 
     /// "Moved … to the Trash." with Undo: 6 s, "Undo  ·  ⌘Z" tooltip.
     public static func trashed(_ message: String) -> ToastContent {
@@ -416,7 +419,9 @@ public final class ToastHostView: HUDSurfaceView {
         if constraint.isActive != visible { constraint.isActive = visible }
     }
 
+#if DEBUG
     var avoidanceActiveForTesting: Bool { avoidConstraint?.isActive ?? false }
+#endif
 
     // MARK: - Show / dismiss
 
@@ -446,13 +451,43 @@ public final class ToastHostView: HUDSurfaceView {
         dismiss()
     }
 
-    /// Shows `content`, replacing whatever toast is on screen.
+    /// Errors that a newer toast covered before their time was over. They come
+    /// back after it, the oldest first.
+    private var unread: [(message: String, saysWhere: Bool, inTrash: [URL], show: @MainActor () -> Void)] = []
+    /// The photos of which the toast on the screen says that they are in the Trash. Set it after `show`.
+    var inTrash: [URL] = []
+
+    /// Call after the photos of `result` were told as put back: that they are in the Trash is not said again.
+    func arePutBack(_ result: RestoreResult) {
+        for index in unread.indices.reversed() where !unread[index].inTrash.isEmpty {
+            unread[index].inTrash.removeAll { url in result.photos.contains { $0.source.primary == url } }
+            if unread[index].inTrash.isEmpty { unread.remove(at: index) }
+        }
+    }
+
+    private func keepIfUnread(before next: ToastContent) {
+        defer { inTrash = [] }
+        if let again = unread.firstIndex(where: { $0.message == next.message }) { unread.remove(at: again) }
+        guard let content, content.kind == .error, content.message != next.message else { return }
+        let left = timerStarted.map { remaining - Date().timeIntervalSince($0) } ?? remaining
+        guard left > 0.3 else { return }
+        // Something else can be undone by then.
+        let isUndo = content.actionTitle == "Undo", action = action, photos = inTrash
+        unread.append((content.message, !isUndo && content.saysWhere, photos, { [weak self] in
+            if isUndo { self?.showWithoutButton(content) } else { self?.show(content, action: action) }
+            self?.inTrash = photos
+        }))
+    }
+
+    /// Shows `content`, replacing whatever toast is on screen. An error that
+    /// was not read yet comes back after it.
     public func show(_ content: ToastContent, action: (@MainActor () -> Void)? = nil) {
         present(content, action: action, continuingProgress: false)
     }
 
     private func present(_ content: ToastContent, action: (@MainActor () -> Void)?,
                          continuingProgress: Bool) {
+        if !continuingProgress { keepIfUnread(before: content) }
         cancelTimer()
         showGeneration &+= 1
         if !isShowing { applyAvoidance() }
@@ -568,8 +603,22 @@ public final class ToastHostView: HUDSurfaceView {
 
     /// Hides the toast only while it is still the one shown as `generation`.
     func dismiss(ifShowing generation: Int) {
-        guard generation == showGeneration, content != nil else { return }
+        guard generation == showGeneration, let content else { return }
+        // An error stays until it is read, without the button.
+        if content.kind == .error { return showWithoutButton(content) }
         dismiss()
+    }
+
+    /// Errors that wait are about the old folder. Only those that say where a
+    /// photo is still count, by their words or by their button.
+    func showsAnotherFolder() {
+        unread = unread.filter(\.saysWhere)
+    }
+
+    private func showWithoutButton(_ content: ToastContent) {
+        var words = content
+        words.actionTitle = nil
+        show(words)
     }
     /// Counts every toast shown; pairs with `dismiss(ifShowing:)`.
     var shownGeneration: Int { showGeneration }
@@ -586,6 +635,7 @@ public final class ToastHostView: HUDSurfaceView {
         action = nil
         setAccessibilityElement(false)
         applyAvoidance()
+        if !unread.isEmpty { return unread.removeFirst().show() }
         guard animated else {
             alphaValue = 0
             isHidden = true
@@ -617,17 +667,18 @@ public final class ToastHostView: HUDSurfaceView {
         run?()
     }
 
+#if DEBUG
     /// Test seam: the press that began on toast `generation`.
     func beginPressForTesting() { pressGeneration = showGeneration }
 
     /// Test seam: the action button.
     var actionButtonForTesting: NSButton { button }
     var labelForTesting: NSTextField { label }
-    var errorIconForTesting: NSImageView { errorIcon }
     var progressBarForTesting: ExactProgressBar { progressBar }
 
     /// Test seam: the button's title when visible.
     var actionTitleForTesting: String? { button.isHidden ? nil : button.title }
+#endif
 
     // MARK: - Timer
 
@@ -645,6 +696,15 @@ public final class ToastHostView: HUDSurfaceView {
         dismissWork = nil
         timerStarted = nil
     }
+
+#if DEBUG
+    /// Test seam: the time of the toast is over.
+    func endClockForTesting() {
+        cancelTimer()
+        remaining = 0
+        timerStarted = .distantPast
+    }
+#endif
 
     /// Pointer over the toast: stop the clock.
     func pauseTimer() {
@@ -753,17 +813,5 @@ enum ToastTextFit {
     static func fits(_ text: String, lines: Int, kind: ToastContent.Kind) -> Bool {
         let width = wrapWidth(actionWidth: nil, showsIcon: kind == .error)
         return lineCount(text, width: width) <= lines
-    }
-
-    /// Characters of plain prose that fit in `lines` lines of an error toast
-    /// (measured: not an estimate).
-    static func characterBudget(lines: Int) -> Int {
-        let words = String(repeating: "Shrike lost track of the backups of these photos, so Revert may be missing. ", count: 8)
-        var low = 0, high = words.count
-        while low < high {
-            let mid = (low + high + 1) / 2
-            if fits(String(words.prefix(mid)), lines: lines, kind: .error) { low = mid } else { high = mid - 1 }
-        }
-        return low
     }
 }

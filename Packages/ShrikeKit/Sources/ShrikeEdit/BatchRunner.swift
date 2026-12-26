@@ -29,7 +29,7 @@ import ShrikeIO
 
 // MARK: - Plan
 
-public struct ConvertOptions: Sendable, Hashable, Codable {
+public struct ConvertOptions: Sendable, Equatable, Codable {
     public var format: ExportFormat
     /// 0.60…1.00 (JPEG / HEIC only).
     public var quality: Double
@@ -45,7 +45,7 @@ public struct ConvertOptions: Sendable, Hashable, Codable {
     }
 }
 
-public struct ResizeOptions: Sendable, Hashable, Codable {
+public struct ResizeOptions: Sendable, Equatable, Codable {
     public enum Mode: String, Sendable, Hashable, Codable, CaseIterable {
         case longEdge, width, height, percent
     }
@@ -75,7 +75,7 @@ public struct ResizeOptions: Sendable, Hashable, Codable {
     }
 }
 
-public enum BatchOutput: Sendable, Hashable {
+public enum BatchOutput: Sendable, Equatable {
     /// New files in this folder; originals untouched.
     case folder(URL)
     /// Change the files themselves (originals go to BackupStore first).
@@ -89,6 +89,8 @@ public struct BatchPlan: Sendable {
     /// A retry: the files of every photo of the earlier run(s) (`retryPlan`). One of them is never a
     /// Replace victim, even when it is not in this queue.
     var runSources: Set<String> = []
+    /// The store's stars for `{rating}` (`BatchRunner.withStars`).
+    var stars: [URL: FileRecord] = [:]
     /// Counter order = list order.
     public var items: [ImageGroup]
     public var convert: ConvertOptions?
@@ -150,7 +152,7 @@ public struct BatchPlan: Sendable {
     }
 }
 
-public enum BatchValidationError: Error, Sendable, Hashable {
+public enum BatchValidationError: Error, Sendable, Equatable {
     case noOperation
     case invalidResizeValue
     case outputFolderRequired
@@ -166,7 +168,7 @@ public enum BatchValidationError: Error, Sendable, Hashable {
 
 // MARK: - Results
 
-public enum BatchSkipReason: Sendable, Hashable {
+public enum BatchSkipReason: Sendable, Equatable {
     case unreadable
     case diskFull
     case nameExists
@@ -210,7 +212,7 @@ public enum BatchSkipReason: Sendable, Hashable {
     }
 }
 
-public struct BatchPreviewRow: Sendable, Hashable {
+public struct BatchPreviewRow: Sendable, Equatable {
     public let source: ImageGroup
     public let outputName: String
     public let destination: URL
@@ -234,10 +236,15 @@ public enum BatchPhase: String, Sendable, Hashable { case rotate, rename, export
 
 /// A replaced destination remains recoverable even when automatic rollback
 /// fails (for example, its volume disconnected). Keep the actual receipt.
-public struct BatchRecoveryRequiredError: LocalizedError, Sendable {
+public final class BatchRecoveryRequiredError: LocalizedError, Sendable {
     public let record: BackupRecord
     public let operationError: any Error
     public let recoveryError: any Error
+    init(record: BackupRecord, operationError: any Error, recoveryError: any Error) {
+        self.record = record
+        self.operationError = operationError
+        self.recoveryError = recoveryError
+    }
     public var errorDescription: String? {
         "Rename failed: \(operationError.localizedDescription) The replaced file could not be restored: \(recoveryError.localizedDescription) Its backup is retained; restore it with Undo when the destination is available."
     }
@@ -324,7 +331,9 @@ public struct BatchUndoReport: Sendable {
     }
 }
 
-public struct BatchItemResult: Sendable {
+// A class only to keep the app small: copying eleven fields in line at every step of a run
+// is a lot of code. Every field is a constant, so it still behaves as a value.
+public final class BatchItemResult: Sendable {
     public let source: ImageGroup
     public let outcome: BatchItemOutcome
     public let completedPhases: [BatchPhase]
@@ -367,6 +376,10 @@ public struct BatchResult: Sendable {
     /// with `FileOps.restore`, which also moves its chain, guards and rating. (Not Codable:
     /// the result holds tuples, so no old saved results exist.)
     public internal(set) var replacedVictims: [TrashReceipt] = []
+    /// The names of photos of which one half is stuck under a temporary name, each with a file that still has it. The rest
+    /// of the name is free, but a photo that got it would be taken for one photo with that file, and deleted with it. Also
+    /// for Review Remaining, where the stuck photo is not in the run.
+    var stuck: [String: URL] = [:]
     /// Photos whose backup information could not be saved during the renames and Trash moves of the
     /// run. 0 = all good.
     public internal(set) var backupsNotSaved = 0
@@ -394,8 +407,10 @@ public struct BatchResult: Sendable {
     // launch repairs it): that row is in none of the three.
     /// D: photos that have their new name (= `doneCount`).
     public var newNameCount: Int { doneCount }
+#if DEBUG
     /// W: photos that got a " 2" name because their old name was taken (`putBackAs` set).
     public var putBackAsCount: Int { items.filter { $0.putBackAs != nil }.count }
+#endif
     /// K: photos that are not done and are still at their old name: canceled, skipped, or failed
     /// and put back. Failed and skipped ones are inside this count; the summary shows them on their
     /// own line too.
@@ -409,7 +424,8 @@ public struct BatchResult: Sendable {
     public var canUndo: Bool { !renames.isEmpty || !rotations.isEmpty || !replacedOriginals.isEmpty }
 }
 
-public struct BatchProgress: Sendable {
+// A class for the same reason as `BatchItemResult`.
+public final class BatchProgress: Sendable {
     public let completed: Int
     public let total: Int
     public let currentName: String?
@@ -462,7 +478,7 @@ public struct BatchRunner: Sendable {
     /// "and N more"). Nothing is written.
     public func preview(_ plan: BatchPlan, limit: Int = 200) async -> [BatchPreviewRow] {
         let items = Array(plan.items.prefix(max(0, limit)))
-        return Self.resolve(plan, items: items).map(\.row)
+        return Self.resolve(await withStars(plan), items: items).map(\.row)
     }
 
     /// Everything one preview refresh needs, from ONE read of each photo's header.
@@ -488,8 +504,16 @@ public struct BatchRunner: Sendable {
 
     /// Rows, unreadable set, overwrite list and sizes with each header read once. Runs on the
     /// caller's thread: call it off the main thread. Stops early (partial result) when cancelled.
-    public func analyze(_ plan: BatchPlan, limit: Int = 200) -> Analysis {
-        analyze(plan, limit: limit) { Header($0) }
+    @concurrent
+    public func analyze(_ plan: BatchPlan, limit: Int = 200) async -> Analysis {
+        analyze(await withStars(plan), limit: limit) { Header($0) }
+    }
+
+    /// A locked or read-only file keeps the stars it had; the user sees, and means, the ones in the store.
+    private func withStars(_ plan: BatchPlan) async -> BatchPlan {
+        var plan = plan
+        if let metadata, plan.rename?.needsRating == true { plan.stars = await metadata.records(for: plan.items.map(\.primary)) }
+        return plan
     }
 
     func analyze(_ plan: BatchPlan, limit: Int, header read: (URL) -> Header?) -> Analysis {
@@ -543,22 +567,6 @@ public struct BatchRunner: Sendable {
         return bad
     }
 
-    /// How many photos would be re-encoded over their own file if the user
-    /// confirms (`overwritesOriginals`): the output folder is the photo's
-    /// folder and the output keeps its name and format. The Batch window
-    /// shows the in-place wording and asks before running when this is > 0.
-    public func originalsOverwritten(by plan: BatchPlan) -> Int {
-        groupsOverwritten(by: plan).count
-    }
-
-    /// The photos behind `originalsOverwritten(by:)`.
-    public func groupsOverwritten(by plan: BatchPlan) -> [ImageGroup] {
-        guard plan.reencodes, case .folder = plan.output else { return [] }
-        var confirmed = plan
-        confirmed.overwritesOriginals = true
-        return Self.resolve(confirmed, items: plan.items).filter(\.row.overwritesOriginal).map(\.row.source)
-    }
-
     /// Continue only unfinished items/phases. Receipt history follows the
     /// retry so Undo still reverses a rotate committed in the earlier run.
     public func retryPlan(for result: BatchResult, original: BatchPlan, includingIntentionalSkips: Bool = false,
@@ -573,7 +581,8 @@ public struct BatchRunner: Sendable {
             // A photo still under a temporary name has an open journal entry: the next launch's
             // recovery owns it, and its row names the file. Never retried.
             if !item.isDone, let at = item.finalURL,
-               movedAside.contains(CanonicalPath.key(item.source.primary) + "\n" + CanonicalPath.key(at)) { return false }
+               movedAside.contains(CanonicalPath.key(item.source.primary) + "\n" + CanonicalPath.key(at))
+                || Self.isAside(at, of: item.source) { return false }            // half of it is stuck there: no move is recorded
             switch item.outcome {
             case .done: return false
             case .failed: return true
@@ -669,10 +678,7 @@ public struct BatchRunner: Sendable {
         // A step that set a photo aside, read from the step itself (its new stem is its old stem plus
         // the marker and 8 characters), never from the text of a name alone.
         for step in result.renames {
-            let before = Self.stem(of: step.before), after = Self.stem(of: step.after)
-            if after.hasPrefix(before + Self.temporaryMarker), after.count == before.count + Self.temporaryMarker.count + 8 {
-                setAsideFrom[CanonicalPath.key(step.after.primary)] = step.before
-            }
+            if Self.isAside(step.after.primary, of: step.before) { setAsideFrom[CanonicalPath.key(step.after.primary)] = step.before }
         }
         var underTemp: [String: UUID?] = [:]                 // photos Undo itself put under a temporary name
         var secondNames: [(old: String, new: String)] = []
@@ -695,7 +701,8 @@ public struct BatchRunner: Sendable {
                 }
                 if let putThereByUndo { RenameJournal.shared.end(putThereByUndo) }   // a real name again
             } catch {
-                RenameJournal.shared.end(entry)                    // it never left its real name
+                // It never left its real name. When a part of it did, the next launch has to know.
+                if target == nil || !Self.anyExists(rename.before.allURLs) { RenameJournal.shared.end(entry) }
                 if let putThereByUndo {
                     // Undo left it under the temporary name and its name cannot be had: a " 2" name.
                     let restore = zip(rename.before.allURLs, rename.after.allURLs).map { (original: $0, temporary: $1, final: nil as URL?) }
@@ -727,9 +734,11 @@ public struct BatchRunner: Sendable {
         // history is filed (the Trash path) and their stem, for a restore under a free name below.
         var displaced: [String: (trashed: URL, stem: String)] = [:]
         for receipt in result.replacedVictims {
+            await FileWorkGate.shared.enter(.batchUndo, at: receipt.items.first?.group.primary)       // no photo of another window lands between Put Back and the history
+            defer { FileWorkGate.shared.leave() }
             var notBack = Set(receipt.items.map(\.group))
             do {
-                let back = try await fileOps.restore(receipt)
+                let back = try await fileOps.restoreUnderGate(receipt)
                 notSaved += back.backupsNotSaved
                 notBack = Set(back.failures.map(\.group))
             } catch {}        // reported below, with where the victim is now
@@ -752,6 +761,8 @@ public struct BatchRunner: Sendable {
             }
         }
         for record in result.replacedOriginals {
+            await FileWorkGate.shared.enter(.batchUndo, at: record.originalURL)
+            defer { FileWorkGate.shared.leave() }
             if restoredPaths.contains(record.originalPath) { continue }       // already back, or left in the Trash
             if renameVictimPaths.contains(record.originalPath), FileManager.default.fileExists(atPath: record.originalPath) {
                 // Another photo sits at the victim's name (its rename back failed, say): nothing is written
@@ -764,7 +775,7 @@ public struct BatchRunner: Sendable {
                     }[0]
                     let target = folder.appendingPathComponent(name)
                     do {
-                        notSaved += try await backups.restore(record, toFreePath: target)
+                        notSaved += try await backups.restoreUnderGate(record, toFreePath: target)
                         try? await metadata?.transfer(from: aside.trashed, to: target, mode: .move)
                         restoredAs.append((record.originalURL.lastPathComponent, name))
                         continue
@@ -775,7 +786,7 @@ public struct BatchRunner: Sendable {
                 inBackups.append(record.originalURL.lastPathComponent)
                 continue
             }
-            do { notSaved += try await backups.restoreReporting(record).notSaved } catch { firstError = firstError ?? error }
+            do { notSaved += try await backups.restoreUnderGate(record).notSaved } catch { firstError = firstError ?? error }
         }
         // The channel for "these victims were not put back": the error Undo throws after doing the rest.
         if !inTrash.isEmpty || !inBackups.isEmpty || (!restoredAs.isEmpty && firstError != nil) {
@@ -802,29 +813,36 @@ public struct BatchRunner: Sendable {
         }
     }
 
-    /// In-run rollback of a Replace victim that is in the Trash and whose name is free. While its Trash
+    /// Under the gate. In-run rollback of a Replace victim that is in the Trash and whose name is free. While its Trash
     /// copy exists it comes back FROM the Trash with its chain and rating, and no bytes are written (no
     /// duplicate). Only when the Trash copy is gone does its history move to the free name FIRST and the
     /// bytes then come from the backup, so the victim's chain is live at its path.
     private func rollBackVictim(_ receipt: TrashReceipt, record: BackupRecord, result: inout BatchResult) async throws {
         if receipt.items.flatMap(\.files).contains(where: { FileManager.default.fileExists(atPath: $0.trashed.path) }) {
-            let back = try await fileOps.restore(receipt)
+            let back = try await fileOps.restoreUnderGate(receipt)
             result.backupsNotSaved += back.backupsNotSaved
             if let failure = back.failures.first { throw failure.error }
         } else {
             await settleTrashHistory(of: receipt.items.flatMap(\.files))
-            result.backupsNotSaved += try await backups.restoreReporting(record).notSaved
+            result.backupsNotSaved += try await backups.restoreUnderGate(record).notSaved
         }
     }
 
     // MARK: - Resolution (shared by preview and run)
 
-    struct Resolved: Sendable {
+    /// A class, like `BatchItemResult`: every field is a constant.
+    final class Resolved: Sendable {
         let row: BatchPreviewRow
         /// Existing file to Trash first (Replace).
         let replaceTarget: URL?
         let format: ExportFormat?
         let pixelCount: Int
+        init(row: BatchPreviewRow, replaceTarget: URL?, format: ExportFormat?, pixelCount: Int) {
+            self.row = row
+            self.replaceTarget = replaceTarget
+            self.format = format
+            self.pixelCount = pixelCount
+        }
     }
 
     static func resolve(_ plan: BatchPlan, items: [ImageGroup]) -> [Resolved] {
@@ -834,7 +852,31 @@ public struct BatchRunner: Sendable {
     static func resolve(_ plan: BatchPlan, items: [ImageGroup], header read: (URL) -> Header?) -> [Resolved] {
         // Each header is read once here. A job that needs pixels skips an unreadable photo; a
         // job that only renames does not.
-        let headers = items.map { read($0.primary) }
+        resolve(plan, items: items, headers: items.map { read($0.primary) })
+    }
+
+    private static func resolve(_ plan: BatchPlan, items: [ImageGroup], headers: [Header?]) -> [Resolved] {
+        // In a rename, the name of a photo of the batch is free for another one only when that photo
+        // really moves away. One that keeps its name, or is skipped, still owns it. Which ones stay is
+        // known only after the names are resolved, and a " 2" name can be one that stays too: repeat
+        // while a photo wants a name that turned out not to be free. Each round adds a photo, so it ends.
+        var staying = Set<String>()
+        while true {
+            let out = resolve(plan, items: items, headers: headers, staying: staying)
+            // With Skip such a photo fails in the run and Review Remaining offers it again.
+            guard plan.rename != nil, plan.onConflict != .skip else { return out }
+            let stays = out.filter { $0.row.skip != nil || $0.row.outputName == $0.row.source.primary.lastPathComponent }
+            let found = Set(stays.flatMap { $0.row.source.allURLs.map { CanonicalPath.key($0) } }).subtracting(staying)
+            guard !found.isEmpty, out.contains(where: {
+                $0.row.skip == nil && $0.row.outputName != $0.row.source.primary.lastPathComponent
+                    && found.contains(CanonicalPath.key($0.row.destination))
+            }) else { return out }
+            staying.formUnion(found)
+        }
+    }
+
+    private static func resolve(_ plan: BatchPlan, items: [ImageGroup], headers: [Header?],
+                                staying: Set<String>) -> [Resolved] {
         let skipsUnreadable = plan.needsPixels
         let stems: [String]
         if items.allSatisfy({ plan.retryDestinations[$0] != nil }) {
@@ -845,7 +887,11 @@ public struct BatchRunner: Sendable {
             // The counter must not count a photo that will be skipped: number only the others.
             let readable = items.indices.filter { !(skipsUnreadable && headers[$0] == nil) }
             func filledStems(for indices: [Int]) -> [String] {
-                template.plan(for: indices.map { items[$0].primary }).map { ($0.newName as NSString).deletingPathExtension }
+                template.plan(for: indices.map { items[$0].primary }, rating: { url in
+                    // A photo that was never rated stays without a number.
+                    let inFile = FileAttributes.rating(at: url)
+                    return plan.stars[url].map { $0.rating > 0 || inFile != nil ? $0.rating : nil } ?? inFile
+                }).map { ($0.newName as NSString).deletingPathExtension }
             }
             var all = items.map { stem(of: $0) }
             // A photo whose filled name is not usable is skipped and takes no counter number either, so
@@ -868,6 +914,7 @@ public struct BatchRunner: Sendable {
         var out: [Resolved] = []
         out.reserveCapacity(items.count)
         let sources = Set(items.flatMap { $0.allURLs.map { CanonicalPath.key($0) } })
+        let leaving = sources.subtracting(staying)
 
         for (i, group) in items.enumerated() {
             let src = group.primary
@@ -917,16 +964,17 @@ public struct BatchRunner: Sendable {
                 overwritesOriginal = !inPlace && key == CanonicalPath.key(src)
                 let allowed = overwritesOriginal && plan.overwritesOriginals
                 let isSource = sources.contains(key)
-                let onDisk = FileManager.default.fileExists(atPath: dest.path) && !(inPlace && isSource) && !allowed
+                let onDisk = FileManager.default.fileExists(atPath: dest.path) && !(inPlace && leaving.contains(key)) && !allowed
                 if claimed.contains(key) || onDisk {
                     clash = true
                     // Replace must never trash a photo of this batch, nor one of the run a retry continues.
-                    let protected = (isSource && !inPlace) || plan.runSources.contains(key)
+                    // A symbolic link there leads to a photo somewhere else: not replaced either.
+                    let protected = isSource || plan.runSources.contains(key) || SymbolicLink.isLink(dest)
                     if claimed.contains(key) || plan.onConflict == .keepBoth || (protected && plan.onConflict == .replace) {
                         let isTaken: (URL) -> Bool = { url in
                             let k = CanonicalPath.key(url)
                             return claimed.contains(k)
-                                || (FileManager.default.fileExists(atPath: url.path) && !(inPlace && sources.contains(k)))
+                                || (FileManager.default.fileExists(atPath: url.path) && !(inPlace && leaving.contains(k)))
                         }
                         name = FileOps.freeNames(for: [name], stem: stem, in: folder, isTaken: isTaken)[0]
                         dest = folder.appendingPathComponent(name)
@@ -978,7 +1026,7 @@ public struct BatchRunner: Sendable {
     private func execute(_ plan: BatchPlan,
                          emit: @escaping @Sendable (BatchProgress) -> Void) async throws -> BatchResult {
         if let error = plan.validationError { throw error }
-        let resolved = Self.resolve(plan, items: plan.items)
+        let resolved = Self.resolve(await withStars(plan), items: plan.items)
         let total = resolved.count
         var result = BatchResult()
         if let previous = plan.previousChanges {
@@ -986,6 +1034,7 @@ public struct BatchRunner: Sendable {
             result.renames = previous.renames; result.rotations = previous.rotations
             result.replacedOriginals = previous.replacedOriginals
             result.replacedVictims = previous.replacedVictims
+            result.stuck = previous.stuck
         }
         emit(BatchProgress(completed: 0, total: total, currentName: resolved.first?.row.source.primary.lastPathComponent,
                            item: nil, result: nil))
@@ -1060,6 +1109,7 @@ public struct BatchRunner: Sendable {
         // In-place rename after a lossless rotate (Rotate + Rename).
         if postRename {
             var renamed = BatchResult()
+            renamed.stuck = result.stuck
             var settled = result.items.filter { !$0.isDone }.count
             var doneIndex: [ImageGroup: Int] = [:]
             for (i, item) in result.items.enumerated() where item.isDone && doneIndex[item.source] == nil { doneIndex[item.source] = i }
@@ -1096,6 +1146,8 @@ public struct BatchRunner: Sendable {
             result.renames.append(contentsOf: renamed.renames)
             result.replacedOriginals.append(contentsOf: renamed.replacedOriginals)
             result.replacedVictims.append(contentsOf: renamed.replacedVictims)
+            result.backupsNotSaved += renamed.backupsNotSaved
+            result.stuck = renamed.stuck
         }
         return result
     }
@@ -1110,6 +1162,8 @@ public struct BatchRunner: Sendable {
     struct Staged: Sendable {
         let moved: ImageGroup
         let journal: UUID?
+        /// Only a part of it has the temporary name, and could not go back: the run leaves it alone, and the entry stays.
+        var stuck: FileOpsError?
     }
 
     /// A photo that was moved aside could not be put back under its name (its old name is taken, or
@@ -1125,9 +1179,11 @@ public struct BatchRunner: Sendable {
     }
 
     /// A moved-aside photo whose rename a Stop cancelled: settled with the others after the loop.
-    struct Aside: Sendable {
+    /// A class, like `BatchItemResult`: every field is a constant.
+    final class Aside: Sendable {
         let resolved: Resolved
         let staged: Staged
+        init(resolved: Resolved, staged: Staged) { self.resolved = resolved; self.staged = staged }
     }
 
     /// Every name the queue's photos have now or are planned to get. A " 2" name given in a clean-up
@@ -1183,11 +1239,11 @@ public struct BatchRunner: Sendable {
             }
         }
         var staged: [ImageGroup: Staged] = [:]
-        for j in blockers.sorted() {
+        for j in blockers.coldSorted() {
             if Task.isCancelled { break }
             let group = movers[j].row.source
             do { try await cleanupCheckpoint?(.beforeStage, group.primary) } catch { continue }
-            let tempStem = "\(Self.stem(of: group))\(Self.temporaryMarker)\(UUID().uuidString.prefix(8))"
+            let tempStem = Self.temporaryStart(Self.stem(of: group)) + UUID().uuidString.prefix(8)
             // Until this photo is back under a real name, it is only known by the temp name. Note
             // that in the journal first, so a crash here can be repaired at the next launch.
             let temps = FileOps.renamedURLs(of: group, toStem: tempStem)
@@ -1201,11 +1257,22 @@ public struct BatchRunner: Sendable {
                 result.renames.append((group, moved))
                 staged[group] = Staged(moved: moved, journal: journalID)
             } catch {
-                RenameJournal.shared.end(journalID)
-                continue   // stays put; whoever needs its name fails safely
+                guard Self.anyExists(temps) else {
+                    RenameJournal.shared.end(journalID)
+                    continue   // stays put; whoever needs its name fails safely
+                }
+                result.stuck[Self.nameKey(group, Self.stem(of: group))] = group.allURLs.first { Self.anyExists([$0]) }
+                let now = Dictionary(uniqueKeysWithValues: zip(group.allURLs, temps))
+                staged[group] = Staged(moved: FileOps.mapGroup(group) { url in now[url].map { Self.anyExists([$0]) ? $0 : url } ?? url }, journal: journalID,
+                                       stuck: .io(group.primary, reason: "\(error.localizedDescription) At the next launch Shrike gives it its old name back, if that is free."))
             }
         }
         return staged
+    }
+
+    /// The key of `BatchResult.stuck`: `stem` in the folder of `group`.
+    private static func nameKey(_ group: ImageGroup, _ stem: String) -> String {
+        CanonicalPath.key(group.primary.deletingLastPathComponent().appendingPathComponent(stem))
     }
 
     /// Renames `r`; a photo that was moved aside (`staged`) is renamed from there. If this rename
@@ -1213,7 +1280,19 @@ public struct BatchRunner: Sendable {
     /// goes to `aside` and `settleAside` decides after the loop, with all the others.
     private func renameItem(_ r: Resolved, plan: BatchPlan, result: inout BatchResult,
                             staged: Staged?, reserved: Set<String>, aside: inout [Aside]) async -> BatchItemResult {
-        let item = await renameItemCore(r, plan: plan, result: &result, from: staged?.moved ?? r.row.source)
+        if let staged, let stuck = staged.stuck {
+            return BatchItemResult(source: r.row.source, outcome: .failed(stuck), finalURL: staged.moved.allURLs.first { Self.isAside($0, of: r.row.source) },
+                                   destinationURL: r.row.destination, failurePhase: .rename)
+        }
+        let item: BatchItemResult
+        if let there = result.stuck[Self.nameKey(r.row.source, (r.row.outputName as NSString).deletingPathExtension)], Self.anyExists([there]),
+           !Task.isCancelled, r.row.skip == nil,
+           r.row.outputName != r.row.source.primary.lastPathComponent {
+            item = BatchItemResult(source: r.row.source, outcome: .failed(FileOpsError.invalidName(.nameTaken(there))),
+                                   destinationURL: r.row.destination, failurePhase: .rename)
+        } else {
+            item = await renameItemCore(r, plan: plan, result: &result, from: staged?.moved ?? r.row.source)
+        }
         guard let staged else { return item }
         guard !item.isDone else {
             RenameJournal.shared.end(staged.journal)   // it left the temp name for its final one
@@ -1345,7 +1424,21 @@ public struct BatchRunner: Sendable {
 
     /// The temporary names Batch gives photos it sets aside contain this (`stageBlockers`).
     static let temporaryMarker = " shrike-tmp-"
+    /// What such a name begins with; 8 characters follow. A long name gives up its last letters: with the marker and
+    /// the longest extensions it has to stay below 255 bytes.
+    private static func temporaryStart(_ stem: String) -> String {
+        var short = stem
+        while short.utf8.count > 190 { short.removeLast() }
+        return short + temporaryMarker
+    }
+    /// `url` has the temporary name of `group`: the group's own stem, the marker and 8 characters.
+    private static func isAside(_ url: URL, of group: ImageGroup) -> Bool {
+        let start = temporaryStart(stem(of: group)), name = url.deletingPathExtension().lastPathComponent
+        return name.hasPrefix(start) && name.count == start.count + 8
+    }
+#if DEBUG
     static func isTemporary(_ group: ImageGroup) -> Bool { stem(of: group).contains(temporaryMarker) }
+#endif
 
     private func renameItemCore(_ r: Resolved, plan: BatchPlan, result: inout BatchResult,
                                 from current: ImageGroup) async -> BatchItemResult {
@@ -1366,6 +1459,9 @@ public struct BatchRunner: Sendable {
         }
         var replaced: BackupRecord?
         var victimReceipt: TrashReceipt?
+        // Backup, Trash, rename and a rollback are one step for the other windows.
+        await FileWorkGate.shared.enter(.batch, at: current.primary)
+        defer { FileWorkGate.shared.leave() }
         do {
             try await phaseCheckpoint?(.rename, group.primary)
             try Task.checkCancellation()
@@ -1376,13 +1472,13 @@ public struct BatchRunner: Sendable {
                 try Task.checkCancellation()
                 // A volume with no Trash throws `.noTrash` here: the item fails and nothing is deleted
                 // (as in 0.2.32).
-                let receipt = try await fileOps.trash([ImageGroup(primary: victim)])
+                let receipt = try await fileOps.trashUnderGate([ImageGroup(primary: victim)])
                 result.backupsNotSaved += receipt.backupsNotSaved
                 victimReceipt = receipt
             } else { try Task.checkCancellation() }
             try await renameCheckpoint?(.beforeMove, group.primary)
             let newStem = (r.row.outputName as NSString).deletingPathExtension
-            let reported = try await fileOps.renameReporting(current, toStem: newStem, relaxed: false)
+            let reported = try await fileOps.renameUnderGate(current, toStem: newStem, relaxed: false)
             let renamed = reported.group
             result.backupsNotSaved += reported.backupsNotSaved
             result.renames.append((current, renamed))
@@ -1399,7 +1495,7 @@ public struct BatchRunner: Sendable {
                     if let victimReceipt {
                         try await rollBackVictim(victimReceipt, record: replaced, result: &result)
                     } else {
-                        result.backupsNotSaved += try await backups.restoreReporting(replaced).notSaved   // the Trash move itself failed (as 0.2.32)
+                        result.backupsNotSaved += try await backups.restoreUnderGate(replaced).notSaved   // the Trash move itself failed (as 0.2.32)
                     }
                 } catch let recoveryError {
                     result.replacedOriginals.append(replaced)
@@ -1486,8 +1582,13 @@ public struct BatchRunner: Sendable {
         if let e = error as? LosslessRotateError, case .backupFailed(let text) = e, text.hasPrefix("insufficientSpace(") {
             return .skipped(.diskFull)
         }
+        if let e = error as? LosslessRotateError, case .diskFull = e { return .skipped(.diskFull) }
         if BackupStore.isOutOfSpace(error) { return .skipped(.diskFull) }
-        if let e = error as? FileOpsError, case .nameTaken = e { return .skipped(.nameExists) }
+        if let e = error as? FileOpsError {
+            if e.isOutOfSpace { return .skipped(.diskFull) }
+            // `.invalidName(.nameTaken)` stays a failure: Review Remaining offers failed photos again.
+            if case .nameTaken = e { return .skipped(.nameExists) }
+        }
         return .failed(error)
     }
 
@@ -1527,7 +1628,9 @@ public final class BatchStop: Sendable {
     public init() {}
 
     public var isStopped: Bool { state.withLock { $0.stopped } }
+#if DEBUG
     public var isSettled: Bool { state.withLock { $0.settled } }
+#endif
 
     public func stop() {
         let work = state.withLock { s -> Task<Void, Never>? in

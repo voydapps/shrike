@@ -107,11 +107,13 @@ extension BrowserWindowController {
         splitController.splitViewItems.first?.isCollapsed == false
     }
 
+#if DEBUG
     /// True when `folder` holds a folder (not a package such as a
     /// `.photoslibrary`). Reads one level only.
     nonisolated static func hasSubfolders(_ folder: URL, showHidden: Bool) -> Bool {
         subfolderCount(folder, showHidden: showHidden) > 0
     }
+#endif
 
     /// The folders in `folder` (packages are files). Reads one level only.
     nonisolated static func subfolderCount(_ folder: URL, showHidden: Bool) -> Int {

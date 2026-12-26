@@ -216,10 +216,12 @@ final class EditToolPicker: NSControl {
     /// Fires with the tool the user clicked.
     var onPick: ((EditTool) -> Void)?
 
+#if DEBUG
     /// The platter of the chosen segment (accent at `platterAlpha`).
     var selectedSegmentBezelColor: NSColor? {
         ShrikeAccent.mark.withAlphaComponent(Self.platterAlpha)
     }
+#endif
 
     var selectedSegment = -1 {
         didSet {
@@ -292,8 +294,10 @@ final class EditToolPicker: NSControl {
     }
     func toolTip(forSegment i: Int) -> String? { segments.indices.contains(i) ? segments[i].toolTip : nil }
     func isEnabled(forSegment i: Int) -> Bool { segments.indices.contains(i) }
+#if DEBUG
     /// The segment views (tests: pixel and hover checks).
     var segmentViewsForTesting: [NSView] { segments }
+#endif
 
     /// Lights the segment of `tool`; nil lights nothing.
     func show(tool: EditTool?) {
@@ -465,7 +469,9 @@ final class EditToolPicker: NSControl {
         override var focusRingMaskBounds: NSRect { bounds }
 
         // Test seams.
+#if DEBUG
         var isHoveredForTesting: Bool { get { hovered } set { hovered = newValue } }
+#endif
     }
 }
 
@@ -858,6 +864,7 @@ final class EditCapsuleView: HUDSurfaceView {
         capsuleWordsWidth + 48 <= screenWidth ? .words : .icons
     }
 
+#if DEBUG
     /// Every view under the capsule (tests).
     var allSubviewsForTesting: [NSView] {
         var out: [NSView] = []
@@ -865,6 +872,7 @@ final class EditCapsuleView: HUDSurfaceView {
         walk(self)
         return out
     }
+#endif
 
     func apply(_ newState: EditChromeState) {
         chromeState = newState

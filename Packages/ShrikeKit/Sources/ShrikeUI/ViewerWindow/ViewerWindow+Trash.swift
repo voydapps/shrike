@@ -21,9 +21,15 @@ extension ViewerWindow {
     /// same index (or the one before, at the end), then moves the files to
     /// the Trash. Presses made while an earlier trash still runs are queued
     /// in order; each one targets the item shown when it was pressed.
-    func trash(_ item: DisplayedItem) {
+    /// `seen`: what is known of the photo; else it is the picture on the screen. An
+    /// error card, a stand-in or the RAW says nothing about the photo's file: it goes.
+    func trash(_ item: DisplayedItem, seen: OrientationWrites.Seen? = nil) {
         guard let index = list.index(of: item.group.primary),
               let group = list[index] else { return }
+        let isOnScreen = displayedItem?.group.primary == group.primary && !item.isRAWShown
+            && !contentRoot.isShowingDecodeError && contentRoot.imageView.showsPhotoNotStandIn
+        let seen = seen ?? (isOnScreen ? OrientationWrites.Seen(contentRoot.pictureReadAt) : nil)
+        flushPendingOrientation()
         let removed = list.remove(primaries: [group.primary])
         let folder = group.primary.deletingLastPathComponent()
         evictFromDecodeCache(group.primary)
@@ -32,17 +38,24 @@ extension ViewerWindow {
         // listing this folder would keep the photo until a folder switch.
         for browser in browsersListing(folder) { browser.dropTrashedItems([group.primary]) }
 
-        let ops = fileOps
-        let previous = trashChain
-        trashChain = Task { @MainActor [weak self] in
-            await previous?.value
+        let ops = fileOps, store = services.backupStore
+        let trash = OrientationWrites.trash([group.primary], "Moving “\(FileNameFit.short(group.displayName))” to the Trash", on: contentRoot.toastHost,
+                                            after: trashOrder, in: trashChain) { [weak self] entry, done in
             do {
+                if let seen { try await OrientationWrites.checkSeen(group.primary, seen, in: entry, store) }
                 let receipt = try await ops.trash([group])
+                await entry.trashed(receipt)
+                entry.end()
+                done.open()
                 self?.didTrash(receipt, removed: removed)
             } catch {
+                entry.end()   // a question may follow
+                done.open()
                 await self?.trashFailed(removed, error: error)
             }
         }
+        trashChain = trash.chain
+        trashOrder = trash.work
     }
 
     /// Waits for every queued trash (tests).
@@ -66,12 +79,17 @@ extension ViewerWindow {
         guard let entry = removed.first else { return }
         if case .noTrash? = error as? FileOpsError {
             let copy = FileActionCopy.noTrashDelete([entry.group])
+            // The question is about this photo: another one that arrives at
+            // the name while it is open is not deleted.
+            let seen = await SeenPhoto.stamps(of: [entry.group])
             let choice = await presentFileAlert(
                 message: copy.message, information: copy.information, buttons: copy.buttons
             )
             if choice == 0 {
                 do {
-                    try await fileOps.deleteImmediately(entry.group)
+                    try await SlowWork.watch("Deleting “\(FileNameFit.short(entry.group.displayName))”", on: contentRoot.toastHost) {
+                        try await fileOps.deleteImmediately(entry.group, asSeen: seen[0])
+                    }
                     return
                 } catch {
                     reinsert(removed)
@@ -103,53 +121,59 @@ extension ViewerWindow {
         }
     }
 
-    /// Puts removed groups back at their old indices and shows the first.
+    /// Puts removed groups back at their old indices and shows the first, but
+    /// never in place of a photo that is edited.
     func reinsert(_ removed: [RemovedGroup]) {
         guard let first = removed.first else { return }
         // The files are back (restore or failed trash): Browsers list them again.
         let folder = first.group.primary.deletingLastPathComponent()
         for browser in browsersListing(folder) { browser.reloadCurrentFolder() }
         list.insert(removed)
+        if contentRoot.isEditModeActive { return syncListKeepingDisplayed() }
         hideEmptyState()
         reloadList(showing: min(first.index, list.count - 1))
     }
 
     func undoTrash(_ receipt: TrashReceipt, removed: [RemovedGroup]) {
-        // Redo trashes the same files again. Registered inside the undo so
-        // it lands on the redo stack.
+        // Redo trashes the same photo again, by the name it came back with. Registered
+        // inside the undo so it lands on the redo stack.
+        let back = FileVersionStep()
         windowUndoManager.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.redoTrash(receipt.trashedGroups) }
+            MainActor.assumeIsolated { target.redoTrash(back) }
         }
         windowUndoManager.setActionName("Move to Trash")
         let ops = fileOps
         let name = removed.first?.group.displayName ?? ""
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        let originals = receipt.trashedGroups.map(\.primary)
+        trashChain = OrientationWrites.fileWork(.move, originals, after: trashChain) { [weak self] entry in
             do {
-                let result = try await ops.restore(receipt)
+                let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self?.contentRoot.toastHost) { try await ops.restore(receipt) }
+                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                back.url = result.photos.first?.now.primary
+                back.seen = await .init(RealFile.read(back.url))
+                entry.end()
+                guard let self else { return }
                 guard !result.groups.isEmpty else {
                     self.contentRoot.toast(ToastContent(FileActionCopy.noLongerInTrash(name), kind: .error))
                     return
                 }
-                let restored = zip(removed, result.groups).map {
-                    RemovedGroup(index: $0.index, group: $1)
+                let restored = result.photos.compactMap { one in
+                    removed.first { $0.group.primary == one.source.primary }.map { RemovedGroup(index: $0.index, group: one.now) }
                 }
                 self.reinsert(restored)
                 self.contentRoot.toast(BackupNotice.toast(ToastContent(
-                    FileActionCopy.putBack(original: removed[0].group, restored: restored[0].group)
+                    FileActionCopy.putBack(original: result.photos[0].source, restored: result.photos[0].now)
                 ), notSaved: result.backupsNotSaved, of: result.groups.count))
+                self.contentRoot.toastHost.arePutBack(result)
             } catch {
-                self.contentRoot.toast(ToastContent(FileActionCopy.noLongerInTrash(name), kind: .error))
+                self?.contentRoot.toast(ToastContent(FileActionCopy.putBackFailed(name, error: error), kind: .error))
             }
         }
     }
 
-    private func redoTrash(_ groups: [ImageGroup]) {
-        guard let group = groups.first,
-              let index = list.index(of: group.primary),
-              let current = list[index]
-        else { return }
-        trash(DisplayedItem(group: current, listIndex: index, generation: list.generation))
+    private func redoTrash(_ back: FileVersionStep) {
+        guard let url = back.url, let index = list.index(of: url), let current = list[index] else { return }
+        trash(DisplayedItem(group: current, listIndex: index, generation: list.generation), seen: back.seen)
     }
 
     // MARK: - After a removal

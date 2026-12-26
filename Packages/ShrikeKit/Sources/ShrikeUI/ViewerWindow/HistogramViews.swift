@@ -171,6 +171,17 @@ final class HistogramPlotView: NSView {
         didSet {
             guard state != oldValue else { return }
             alphaValue = state.isStale ? 0.4 : 1
+            // Dimmed only when the new one is still not there after 200 ms:
+            // at once, it blinked at every next/prev.
+            if !state.isStale {
+                layer?.removeAnimation(forKey: "stale")
+            } else if !oldValue.isStale {
+                let late = CABasicAnimation(keyPath: "opacity")
+                late.fromValue = 1
+                late.toValue = 1
+                late.duration = 0.2
+                layer?.add(late, forKey: "stale")
+            }
             needsDisplay = true
             setAccessibilityValue(HistogramPlot.accessibilityValue(state))
         }
@@ -465,8 +476,10 @@ final class HistogramOverlayView: HUDSurfaceView {
         highLabel.isHidden = state.noData
     }
 
+#if DEBUG
     /// Tests: what the plot draws.
     internal var stateForTesting: HistogramDisplayState { plotView.state }
+#endif
 
     @objc private func chipClicked(_ sender: Any?) { onCycleMode?() }
     @objc private func closeClicked(_ sender: Any?) { onClose?() }
@@ -593,12 +606,14 @@ final class HistogramController {
         update { $0.isStale = true }
     }
 
+#if DEBUG
     /// The image could not be read.
     func showNoData() {
         task?.cancel()
         pending = nil
         update { $0.noData = true; $0.isStale = false; $0.data = nil }
     }
+#endif
 
     /// Edit mode rendered a new preview: throttled to one computation
     /// per 100 ms, the newest render wins.
@@ -645,11 +660,13 @@ final class HistogramController {
         calculator.cancelAll()
     }
 
+#if DEBUG
     /// Tests: waits for the task in flight.
     func waitForIdle() async {
         await editTimer?.value
         await task?.value
     }
+#endif
 
     private func start(_ source: Source, settle: Bool) {
         task?.cancel()

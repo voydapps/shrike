@@ -209,8 +209,8 @@ final class FileOpsSafetyTests: XCTestCase {
         XCTAssertEqual(visibleAndHidden(in: dest), [], "no duplicate is left behind")
     }
 
-    /// Review: Replace followed by a failed transfer gives the replaced photo (and its chain) back.
-    func testReplaceFollowedByAFailedTransferPutsTheVictimBack() async throws {
+    /// Replace whose copy fails: the photo that would be replaced was never touched.
+    func testReplaceWhoseCopyFailsLeavesTheVictimAlone() async throws {
         let backups = BackupStore(root: tmp.url.appendingPathComponent("_backups"), retentionDays: { 30 })
         let incoming = try tmp.file("x.jpg", "incoming", in: "cam")
         let dest = try tmp.dir("Selects")
@@ -225,10 +225,10 @@ final class FileOpsSafetyTests: XCTestCase {
         }, sameVolume: FileOps.onSameVolume)
         let last = try await drain(ops.copy([ImageGroup(primary: incoming)], to: dest, conflicts: .always(.replace)))
         XCTAssertEqual(last.failures.count, 1)
-        XCTAssertEqual(read(victim), "old victim", "the replaced photo is back")
+        XCTAssertEqual(read(victim), "old victim", "still there")
         XCTAssertEqual(visibleAndHidden(in: dest), ["x.jpg"], "no temp left")
         let chain = await backups.records(for: victim)
-        XCTAssertEqual(chain.map(\.reason), [.replace], "its chain is back under its own path")
+        XCTAssertTrue(chain.isEmpty, "nothing was removed, so nothing was backed up")
     }
 
     // MARK: F6
@@ -303,16 +303,16 @@ final class FileOpsSafetyTests: XCTestCase {
 
     func testEveryHiddenTempNameStaysUnderTheLimitAndTheSweeperKnowsIt() {
         let long = String(repeating: "n", count: 240)
-        for marker in ["shrikerotate", "shrikerestore", "shriketransfer"] {
+        for marker in ["shrikerotate", "shrikerestore", "shriketransfer", "shrikesheet"] {
             for name in ["IMG_1.jpg", long + ".jpg"] {
                 let temp = TemporaryFileSweeper.hiddenTempName(for: name, marker: marker)
                 XCTAssertLessThanOrEqual(temp.utf8.count, 255)
-                XCTAssertTrue(TemporaryFileSweeper.isCopyTemp(temp), temp)
+                XCTAssertTrue(TemporaryFileSweeper.isOwn(temp), temp)
             }
         }
         let save = TemporaryFileSweeper.hiddenTempName(for: String(repeating: "s", count: 245), marker: "shrikeedit", suffix: ".jpg.tmp")
         XCTAssertLessThanOrEqual(save.utf8.count, 255)
-        XCTAssertTrue(TemporaryFileSweeper.isSaveTemp(save))
+        XCTAssertTrue(TemporaryFileSweeper.isOwn(save))
         XCTAssertTrue(TemporaryFileSweeper.hiddenTempName(for: "IMG_1.jpg", marker: "shrikerotate").hasPrefix(".IMG_1.jpg.shrikerotate."))
     }
 
@@ -326,7 +326,7 @@ final class FileOpsSafetyTests: XCTestCase {
         XCTAssertEqual(visibleAndHidden(in: dest), [name])
         let temp = FileOps.transferTempURL(for: dest.appendingPathComponent(name)).lastPathComponent
         XCTAssertLessThanOrEqual(temp.utf8.count, 255)
-        XCTAssertTrue(TemporaryFileSweeper.isCopyTemp(temp), "the sweeper still knows the short form")
+        XCTAssertTrue(TemporaryFileSweeper.isOwn(temp), "the sweeper still knows the short form")
     }
 
     func testUndoOfACrossVolumeMoveAlsoGoesThroughATemp() async throws {

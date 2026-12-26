@@ -38,7 +38,7 @@ public enum RenameTemplateError: Error, Sendable, Equatable {
 }
 
 /// Why a row can't take its new name as is.
-public enum RenameIssue: Sendable, Hashable {
+public enum RenameIssue: Sendable, Equatable {
     /// An earlier item in the batch already gets this name.
     case duplicateInBatch
     /// A file that is not part of the batch already has this name.
@@ -47,7 +47,7 @@ public enum RenameIssue: Sendable, Hashable {
     case emptyName
 }
 
-public struct RenamePlanRow: Sendable, Hashable {
+public struct RenamePlanRow: Sendable, Equatable {
     public let source: URL
     /// New file name, original extension included.
     public let newName: String
@@ -57,16 +57,16 @@ public struct RenamePlanRow: Sendable, Hashable {
     public let issue: RenameIssue?
 }
 
-public struct RenameTemplate: Sendable, Hashable {
+public struct RenameTemplate: Sendable, Equatable {
 
-    public enum DateSource: Sendable, Hashable {
+    public enum DateSource: Sendable, Equatable {
         /// DateTimeOriginal, else the file's creation date.
         case taken
         /// The file's creation date (modification date if missing).
         case file
     }
 
-    public enum Part: Sendable, Hashable {
+    public enum Part: Sendable, Equatable {
         case literal(String)
         case name(NameCase)
         case counter(width: Int)
@@ -89,6 +89,8 @@ public struct RenameTemplate: Sendable, Hashable {
     public var counterStart: Int
     /// Case change for the whole stem.
     public var nameCase: NameCase
+
+    public var needsRating: Bool { parts.contains(.rating) }
 
     /// Whether rendering needs `PhotoInfo` (lets callers skip the read).
     public var needsPhotoInfo: Bool {
@@ -252,7 +254,7 @@ public struct RenameTemplate: Sendable, Hashable {
         fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) -> [RenamePlanRow] {
         let wantsInfo = needsPhotoInfo
-        let wantsRating = parts.contains(.rating)
+        let wantsRating = needsRating
         var cache = FormatterCache()
         var rendered: [(url: URL, name: String, stem: String)] = []
         rendered.reserveCapacity(urls.count)
@@ -337,12 +339,10 @@ public struct RenameTemplate: Sendable, Hashable {
         }
     }
 
-    /// Keep stem + "." + extension within 255 UTF-8 bytes.
+    /// Keep stem + "." + extension within what a disk takes.
     static func fit(_ stem: String, extension ext: String) -> String {
-        let budget = 255 - (ext.isEmpty ? 0 : ext.utf8.count + 1)
-        guard stem.utf8.count > budget else { return stem }
         var s = stem
-        while s.utf8.count > budget { s.removeLast() }
+        while !s.isEmpty, NameLength.isTooLong(ext.isEmpty ? s : s + "." + ext) { s.removeLast() }
         return s
     }
 

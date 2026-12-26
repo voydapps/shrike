@@ -621,24 +621,34 @@ final class BatchWindow: NSWindow {
 /// files can't go back.
 @MainActor
 enum BatchUndo {
+#if DEBUG
     /// The real reason when a replaced photo could not be put back
     /// (`BatchVictimNotRestoredError` says where each one is); the generic
     /// line for every other failure.
     nonisolated static func failureText(_ error: any Error) -> String {
         if let victims = error as? BatchVictimNotRestoredError { return victims.localizedDescription }
-        return BatchWindowController.Copy.undoFailed
+        return generalFailure(error)
+    }
+#endif
+
+    /// The error's own reason, when it has one; a file that is gone is what
+    /// the generic line is about.
+    private nonisolated static func generalFailure(_ error: any Error) -> String {
+        if case .notFound? = error as? FileOpsError { return BatchWindowController.Copy.undoFailed }
+        guard let reason = ErrorReason.sentence(error) else { return BatchWindowController.Copy.undoFailed }
+        return "Couldn't undo the whole batch. \(reason)"
     }
 
     /// The toast when Undo threw, names fitted to 20 characters.
     static func failureToast(_ error: any Error, fitsFourLines: (String) -> Bool) -> ToastContent {
         guard let victims = error as? BatchVictimNotRestoredError else {
-            return ToastContent(BatchWindowController.Copy.undoFailed, kind: .error)
+            return ToastContent(generalFailure(error), kind: .error)
         }
         let pieces = BatchVictimNotRestoredError.pieces(inTrash: victims.inTrash, inBackups: victims.inBackups,
                                                         restoredAs: victims.restoredAs, name: BatchUndoToast.name)
         // The throw path carries no backup count (BatchRunner.undo throws instead of returning it).
         return BatchUndoToast.failure(main: pieces.main, restoredAs: pieces.restoredAs,
-                                      alsoFailed: victims.alsoFailed?.localizedDescription, notSaved: 0,
+                                      alsoFailed: victims.alsoFailed.map(ErrorReason.line), notSaved: 0,
                                       fitsFourLines: fitsFourLines)
     }
 
@@ -657,6 +667,7 @@ enum BatchUndo {
             do {
                 let report = try await runner.undo(result)
                 onUndone?()
+                SwappedPhotos.announce(result)
                 // The undo's own count, never added to the batch's; photos restored under a new name are named too.
                 if let content = BatchUndoToast.success(
                     restoredAs: report.restoredAs, notSaved: report.backupsNotSaved,

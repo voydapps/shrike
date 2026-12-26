@@ -46,6 +46,9 @@ public struct QuitWork: Equatable, Sendable {
     /// Trash, Put Back, Rename, a restore): ⌘Q waits for it without a question.
     public var shortWork: Bool
 
+    /// Contact sheets being made: can take minutes, can be stopped.
+    public var contactSheets = 0
+
     public init(batch: Batch? = nil, transfers: [Transfer] = [], savingPhotos: Int = 0, shortWork: Bool = false) {
         self.batch = batch
         self.transfers = transfers
@@ -53,9 +56,9 @@ public struct QuitWork: Equatable, Sendable {
         self.shortWork = shortWork
     }
 
-    /// Only a Batch or a copy / move makes ⌘Q ask; a save
+    /// Only a Batch, a copy / move or a contact sheet makes ⌘Q ask; a save
     /// alone finishes before the app quits, as before.
-    public var needsQuestion: Bool { batch != nil || !transfers.isEmpty }
+    public var needsQuestion: Bool { batch != nil || !transfers.isEmpty || contactSheets > 0 }
 }
 
 /// The texts of the quit alert. Pure.
@@ -97,12 +100,16 @@ public enum QuitQuestion {
             lines.append(line)
         }
         if let line = transferLine(work.transfers) { lines.append(line) }
+        if work.contactSheets > 0 {
+            lines.append(work.contactSheets == 1 ? "A contact sheet is being made. If you quit, it is not saved."
+                                                 : "\(work.contactSheets) contact sheets are being made. If you quit, they are not saved.")
+        }
         if work.savingPhotos > 0 {
             lines.append(work.savingPhotos == 1
                 ? "Shrike is still saving 1 photo. It will finish it first."
                 : "Shrike is still saving \(work.savingPhotos) photos. It will finish them first.")
         }
-        lines.append(lastParagraph(work))
+        if work.batch != nil || !work.transfers.isEmpty { lines.append(lastParagraph(work)) }
         return lines.joined(separator: "\n\n")
     }
 

@@ -210,9 +210,6 @@ final class ExternalEditorsUITests: XCTestCase {
         XCTAssertEqual(registry.editors.count, 1)
         XCTAssertNil(model.selection)
 
-        // Nothing is written to the old 3-slot list.
-        XCTAssertTrue(Prefs.externalEditors.isEmpty)
-
         Prefs.shortcutPreset = .fastStoneCompat
         XCTAssertEqual(model.keys(forSlot: 0), "⌥⌘1, E")
     }

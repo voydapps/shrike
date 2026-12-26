@@ -179,22 +179,22 @@ final class BatchUnreadableTests: XCTestCase {
     }
 
     /// The count of name skips covers the WHOLE queue, not only the preview's first rows.
-    func testSkippedInvalidNameCoversTheWholeQueue() throws {
+    func testSkippedInvalidNameCoversTheWholeQueue() async throws {
         var urls: [URL] = []
         for i in 0..<250 { urls.append(try spaced(i == 229 ? "p\(i)..jpg" : "p\(i).jpg")) }
         let plan = BatchPlan(items: urls.map { ImageGroup(primary: $0) },
                              rename: try RenameTemplate(parsing: "{counter:000}_{name}", counterStart: 1), output: .inPlace)
-        let analysis = runner.analyze(plan, limit: 200)
+        let analysis = await runner.analyze(plan, limit: 200)
         XCTAssertEqual(analysis.rows.count, 200)
         XCTAssertEqual(analysis.skippedInvalidName, [urls[229]], "photo 230 is beyond the rows but counted")
         XCTAssertTrue(analysis.skippedUnreadable.isEmpty)
     }
 
-    func testEveryPhotoSkippedWhenTheTemplateFillsToSpacesOnly() throws {
+    func testEveryPhotoSkippedWhenTheTemplateFillsToSpacesOnly() async throws {
         let urls = try [spaced("q1.jpg"), spaced("q2.jpg")]
         let plan = BatchPlan(items: urls.map { ImageGroup(primary: $0) },
                              rename: try RenameTemplate(parsing: "\u{A0}", counterStart: 1), output: .inPlace)
-        let analysis = runner.analyze(plan, limit: 200)
+        let analysis = await runner.analyze(plan, limit: 200)
         XCTAssertEqual(analysis.skippedInvalidName, Set(urls), ".emptyName counts as a name skip too")
     }
 }

@@ -27,6 +27,7 @@ extension ViewerWindow {
             // 1. The prefetch window (the normal case).
             if let entry = await nav.cachedEntry(at: index),
                let texture = entry.prepared as? DisplayTexture {
+                self?.swipeNeighbourReadAt[forward] = entry.readAt
                 self?.contentRoot.imageView.setSwipeNeighbour(texture, forward: forward)
                 return
             }
@@ -35,18 +36,21 @@ extension ViewerWindow {
             Task { @MainActor [weak self] in
                 guard let entry = await nav.prioritizeNeighbour(at: index),
                       let texture = entry.prepared as? DisplayTexture else { return }
+                self?.swipeNeighbourReadAt[forward] = entry.readAt
                 self?.contentRoot.imageView.setSwipeNeighbour(texture, forward: forward)
             }
             // 2. The thumbnail, at the photo's Fit rect.
             let logical = Task.detached(priority: .userInitiated) { () -> CGSize? in
                 url.flatMap { WindowTitles.headerPixelSize(of: $0) }
             }
+            let reading = await RealFile.read(url)
             guard let thumb = await nav.thumbnail(at: index, maxPixelSize: maxThumb) else { return }
             let texture = await Task.detached(priority: .userInitiated) {
                 DisplayTextureFactory.make(from: thumb, commandQueue: nil, waitUntilCompleted: true)
             }.value
             let size = await logical.value
             guard let texture else { return }
+            self?.swipeNeighbourReadAt[forward] = reading
             self?.contentRoot.imageView.setSwipeNeighbour(
                 texture, forward: forward, isStandIn: true, logicalSize: size)
         }
@@ -58,6 +62,9 @@ extension ViewerWindow {
     func completeSwipe(forward: Bool, handOver: SwipeHandOver) {
         let target = intent.currentIndex + (forward ? 1 : -1)
         pendingSwipeHandOver = (target, handOver)
+        // The picture of the neighbour is on the screen already.
+        if handOver != .nothing, let read = swipeNeighbourReadAt[forward] { contentRoot.pictureReadAt = read }
+        swipeNeighbourReadAt = [:]
         dispatch(forward ? .nextImage : .prevImage)
     }
 

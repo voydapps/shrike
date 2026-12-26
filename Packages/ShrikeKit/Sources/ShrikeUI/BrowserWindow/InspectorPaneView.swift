@@ -77,6 +77,14 @@ public struct InspectorState: Sendable, Equatable {
     /// With nothing selected: the folder's path, for the "Path" row.
     public var folderPath: String?
 
+    public init() {
+        count = 0
+        tagsUnion = []
+        tagsCommon = []
+    }
+
+#if DEBUG
+    /// Tests build a state by hand (not in the app: size).
     public init(
         count: Int = 0,
         commonName: String? = nil,
@@ -104,6 +112,7 @@ public struct InspectorState: Sendable, Equatable {
         self.commonHeight = commonHeight
         self.commonDate = commonDate
     }
+#endif
 
     public static let empty = InspectorState()
 
@@ -130,9 +139,8 @@ public struct InspectorState: Sendable, Equatable {
         s.previewURL = first.url
 
         func common<T: Equatable>(_ path: (BrowserItem) -> T) -> T? {
-            let values = items.map(path)
-            guard let f = values.first else { return nil }
-            return values.allSatisfy { $0 == f } ? f : nil
+            let value = path(first)
+            return items.allSatisfy { path($0) == value } ? value : nil
         }
 
         s.commonName = items.count == 1 ? first.displayName : common { $0.displayName }
@@ -149,20 +157,11 @@ public struct InspectorState: Sendable, Equatable {
         s.commonHeight = common { $0.pixelHeight } ?? nil
         s.commonDate = common { $0.modificationDate }
 
-        let unionSet = items.reduce(into: Set<String>()) { $0.formUnion($1.tags) }
-        s.tagsUnion = unionSet.sorted()
         s.tagCounts = items.reduce(into: [String: Int]()) { counts, item in
             for tag in Set(item.tags) { counts[tag, default: 0] += 1 }
         }
-        if items.isEmpty {
-            s.tagsCommon = []
-        } else {
-            var common = Set(items[0].tags)
-            for item in items.dropFirst() {
-                common.formIntersection(item.tags)
-            }
-            s.tagsCommon = common.sorted()
-        }
+        s.tagsUnion = s.tagCounts.keys.coldSorted()
+        s.tagsCommon = s.tagsUnion.filter { s.tagCounts[$0] == items.count }
         return s
     }
 }
@@ -232,8 +231,10 @@ public final class InspectorPaneController: NSViewController {
 
     private weak var hostView: NSView?
 
+#if DEBUG
     /// Test seam: the SwiftUI host (its frame and fitting size).
     var hostViewForTesting: NSView? { hostView }
+#endif
 
     /// Shows `state`. The same state again publishes nothing (a rating
     /// re-sends the whole state; SwiftUI need not diff it twice).
@@ -263,6 +264,7 @@ public final class InspectorPaneController: NSViewController {
     /// Test seam: every published state.
     var onPublishForTesting: ((InspectorState) -> Void)?
 
+#if DEBUG
     /// Test seam: what the pane shows now.
     var stateForTesting: InspectorState { stateBox.state }
 
@@ -271,6 +273,7 @@ public final class InspectorPaneController: NSViewController {
     static func fileInfoSectionForTesting(_ state: InspectorState) -> AnyView {
         AnyView(FileInfoSection(state: state))
     }
+#endif
 
     /// `state` for one photo whose header read is slow:
     /// the Capture and Location rows the pane shows now, values blank, so
@@ -553,8 +556,10 @@ final class InspectorPreviewImageView: NSImageView {
         didSet { if isMultiple != oldValue { applyBrokenLook() } }
     }
 
+#if DEBUG
     /// "Can't preview" is written under the glyph (tests).
     var showsBrokenText: Bool { !brokenLabel.isHidden }
+#endif
 
     private func applyBrokenLook() {
         if isMultiple {
@@ -571,8 +576,10 @@ final class InspectorPreviewImageView: NSImageView {
     private let brokenGlyph = NSImageView()
     private let brokenLabel = NSTextField(labelWithString: "Can't preview")
     private var brokenStack: NSStackView?
+#if DEBUG
     /// The glyph and "Can't preview" show instead of an empty box.
     var isShowingBroken: Bool { brokenStack?.isHidden == false }
+#endif
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -581,8 +588,10 @@ final class InspectorPreviewImageView: NSImageView {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
+#if DEBUG
     /// True when the picture on screen is the sharp one of `shownURL`.
     var isShowingSharp: Bool { shownURL != nil && sharpURL == shownURL && image != nil }
+#endif
 
     func show(_ url: URL, lookups: Lookups? = nil) {
         guard url != shownURL else { return }
@@ -682,11 +691,13 @@ final class InspectorPreviewImageView: NSImageView {
         image = NSImage(cgImage: cg, size: .zero)
     }
 
+#if DEBUG
     /// Waits for the current read (tests).
     func waitForLoad() async {
         await loadTask?.value
         await standInTask?.value
     }
+#endif
 
     /// Times the stand-in thumbnail was shown (tests).
     private(set) var quickShows = 0 {
@@ -804,91 +815,17 @@ private struct TagsSection: View {
         VStack(alignment: .leading, spacing: 6) {
             InspectorSectionHeader("Tags")
 
-            // Chips are editable — ⓧ removes the tag, "+"
-            // opens the Tags popover on this row.
-            FlowLayoutContainer {
-                ForEach(state.tagsUnion, id: \.self) { tag in
-                    TagChip(
-                        label: Self.chipLabel(tag, state: state),
-                        emphasized: state.tagsCommon.contains(tag)
-                    ) {
-                        onRemoveTag(tag)
-                    }
-                }
-                if state.count > 0 {
-                    Button(action: onAddTag) {
-                        Image(systemName: "plus")
-                            .font(.system(size: InspectorStyle.smallFontSize, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(Color.secondary.opacity(0.15))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add a tag")
-                    .accessibilityLabel("Add tag")
-                }
-            }
+            InspectorTagChips(
+                chips: state.tagsUnion.map {
+                    .init(name: $0, label: Self.chipLabel($0, state: state), emphasized: state.tagsCommon.contains($0))
+                },
+                showsAdd: state.count > 0, onRemove: onRemoveTag, onAdd: onAddTag
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AnchorViewReporter(report: registerAnchor))
+        .background(InspectorAnchorReporter(report: registerAnchor))
     }
 }
-
-/// Hands the AppKit view behind the Tags row to the controller, so the
-/// Tags popover can anchor on it.
-private struct AnchorViewReporter: NSViewRepresentable {
-    let report: (NSView) -> Void
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        report(view)
-        return view
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-private struct TagChip: View {
-    let label: String
-    let emphasized: Bool
-    let onRemove: () -> Void
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: InspectorStyle.smallFontSize))
-            Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: InspectorStyle.smallFontSize))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Remove “\(label)”")
-            .accessibilityLabel("Remove tag \(label)")
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 5)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(emphasized ? Color.accentColor.opacity(0.25)
-                                  : Color.secondary.opacity(0.15))
-        )
-        .foregroundStyle(emphasized ? .primary : .secondary)
-    }
-}
-
-/// Minimal flow layout for chips — avoids pulling in `Layout` (iOS 16+) to
-/// stay deployment-target safe.
-private struct FlowLayoutContainer<Content: View>: View {
-    @ViewBuilder let content: Content
-    var body: some View {
-        VStack(alignment: .leading) {
-            content
-        }
-    }
-}
-
 
 /// The info panel's root. SwiftUI rows are not key views unless full keyboard access is
 /// on, so the Tab ring would skip the panel. The pane itself takes focus (a focus ring

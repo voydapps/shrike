@@ -41,7 +41,6 @@ final class ImageFormatTests: XCTestCase {
         XCTAssertEqual(ImageFormat(url: URL(fileURLWithPath: "/a/b.avif")), .avif)
         XCTAssertEqual(ImageFormat(url: URL(fileURLWithPath: "/a/b.bmp")), .bmp)
         XCTAssertEqual(ImageFormat(url: URL(fileURLWithPath: "/a/b.psd")), .psd)
-        XCTAssertEqual(ImageFormat(url: URL(fileURLWithPath: "/a/b.pdf")), .pdf)
     }
 
     // MARK: - RAW coverage
@@ -107,7 +106,6 @@ final class ImageFormatTests: XCTestCase {
         XCTAssertFalse(ImageFormat.webp.hasEmbeddedPreview)
         XCTAssertFalse(ImageFormat.avif.hasEmbeddedPreview)
         XCTAssertFalse(ImageFormat.psd.hasEmbeddedPreview)
-        XCTAssertFalse(ImageFormat.pdf.hasEmbeddedPreview)
         XCTAssertFalse(ImageFormat.other.hasEmbeddedPreview)
     }
 
@@ -121,7 +119,7 @@ final class ImageFormatTests: XCTestCase {
             // compile if a case is missing, which is the real guarantee.
             _ = format.hasEmbeddedPreview
         }
-        XCTAssertEqual(ImageFormat.allCases.count, 12,
+        XCTAssertEqual(ImageFormat.allCases.count, 11,
                        "if you added a new ImageFormat case, decide its hasEmbeddedPreview value and update both tests above")
     }
 

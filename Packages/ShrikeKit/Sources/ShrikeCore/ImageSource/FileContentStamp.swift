@@ -7,16 +7,25 @@
 //  "modified", but neither value changes. Code that reacts to "modified" by
 //  dropping pictures compares stamps first.
 //
+//  Plain numbers: every type that holds a `Date?` costs much more code, and
+//  each decoded picture holds a stamp.
+//
 
 import Foundation
 
 public struct FileContentStamp: Equatable, Sendable {
-    public let size: Int64
-    public let modified: Date?
+    private let size: Int64
+    /// Microseconds; `.min` when the disk has no date.
+    private let modified: Int64
 
     public init(size: Int64, modified: Date?) {
         self.size = size
-        self.modified = modified
+        guard let microseconds = modified.map({ ($0.timeIntervalSinceReferenceDate * 1_000_000).rounded() }), !microseconds.isNaN else {
+            self.modified = .min
+            return
+        }
+        // A disk can give any date to a file.
+        self.modified = Int64(exactly: microseconds) ?? (microseconds > 0 ? .max : .min + 1)
     }
 
     /// The file's stamp now, or nil when it cannot be read. Reads through a

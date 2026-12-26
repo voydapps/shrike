@@ -16,6 +16,7 @@ extension ViewerWindow {
 
     func makeTransferCoordinator() -> FileTransferCoordinator {
         let coordinator = FileTransferCoordinator(window: self)
+        coordinator.keepsBackups = services.backupStore != nil
         coordinator.presentAlert = { [weak self] title, info, buttons in
             await self?.presentFileAlert(message: title, information: info, buttons: buttons)
         }
@@ -91,10 +92,12 @@ extension ViewerWindow {
 
         let ops = fileOps
         let coordinator = transfers
-        let previous = trashChain
         let groups = [current]
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
+        // A turn just pressed belongs to the photo that is copied or moved.
+        flushPendingOrientation()
+        let task = OrientationWrites.fileWork(verb == .move ? .move : .copy, [current.primary],
+                                              planned: verb == .move ? [(current.primary, folder.appendingPathComponent(current.primary.lastPathComponent))] : [],
+                                              after: trashChain, holdsQuit: false) { [weak self] entry in
             let inside = await Task.detached(priority: .userInitiated) { canonical(source) == canonical(folder) }.value
             if inside {
                 FileTransferCoordinator.release(reserved)
@@ -102,7 +105,10 @@ extension ViewerWindow {
                 self?.contentRoot.toast(ToastContent(FileTransferCopy.alreadyIn(groups, folder: folder)))
                 return
             }
-            let outcome = await coordinator.run(verb, groups, to: folder, ops: ops, reservation: reserved)
+            let outcome = await coordinator.run(verb, groups, to: folder, ops: ops, reservation: reserved) { await entry.replaced($0) }
+            await entry.replaced(outcome.receipt?.notPutBack ?? [])
+            if verb == .move { await entry.went((outcome.gone + outcome.goneInPart).map { ($0.source.primary, $0.result.primary) }) }
+            entry.end()
             self?.finishTransfer(verb, outcome, folder: folder, removed: removed, fallback: current)
         }
         trashChain = task
@@ -112,12 +118,21 @@ extension ViewerWindow {
         _ verb: FileVerb, _ outcome: FileTransferCoordinator.Outcome,
         folder: URL, removed: [RemovedGroup], fallback: ImageGroup
     ) {
-        let done = Set(outcome.items.map { GroupList.canonical($0.source.primary) })
-        // Whatever did not move goes back where it was.
+        let done = Set((outcome.gone + outcome.goneInPart).map { GroupList.canonical($0.source.primary) })
+        // Whatever is still there goes back where it was.
         let back = removed.filter { !done.contains(GroupList.canonical($0.group.primary)) }
         if !back.isEmpty { reinsert(back) }
+        // The file that stayed is a photo of its own in that folder now.
+        for item in outcome.goneInPart { insertAddedFiles(in: item.source.primary.deletingLastPathComponent()) }
 
-        guard let receipt = outcome.receipt, !receipt.isEmpty else {
+        // Undo also has work when nothing arrived but a replaced photo is
+        // still missing: it tries to put that one back.
+        if let receipt = outcome.receipt, !receipt.isEmpty {
+            SwappedPhotos.announce(receipt)
+            registerTransferUndo(receipt, removed: removed.filter { done.contains(GroupList.canonical($0.group.primary)) })
+        }
+        if let note = outcome.note(verb) { return showPlaces(note) }
+        guard let receipt = outcome.receipt, !receipt.items.isEmpty else {
             if let failure = outcome.failures.first {
                 contentRoot.toast(ToastContent(
                     FileTransferCopy.failed(verb, failure.group, folder: folder, error: failure.error), kind: .error))
@@ -133,8 +148,6 @@ extension ViewerWindow {
             return
         }
 
-        let moved = removed.filter { done.contains(GroupList.canonical($0.group.primary)) }
-        registerTransferUndo(receipt, removed: moved)
         let text = outcome.cancelled
             ? FileTransferCopy.cancelled(verb, done: receipt.items.count, total: outcome.total)
             : FileTransferCopy.done(verb, receipt.items.map(\.source), folder: folder)
@@ -151,6 +164,19 @@ extension ViewerWindow {
             content.customDuration = max(content.customDuration ?? 0, 6.0)
         }
         showUndoToast(content)
+    }
+
+    /// Files that are not where one would look for them: longer on screen than
+    /// other messages, with the way to them.
+    private func showPlaces(_ note: TransferPlaces.Note) {
+        var content = ToastContent(note.full, kind: note.isError ? .error : .text,
+                                   actionTitle: note.offersKept ? "Kept Photos…" : note.show.isEmpty ? nil : "Show in Finder")
+        content.customDuration = note.isError ? 12 : 8
+        contentRoot.toast(content) { [weak self] in
+            guard note.offersKept else { return NSWorkspace.shared.activateFileViewerSelecting(note.show) }
+            guard let self else { return }
+            KeptPhotosPresenter.openList(on: self, store: self.services.backupStore ?? .shared, ratings: self.services.metadataStore)
+        }
     }
 
     /// A file action's Undo toast: it undoes that action only, and goes away
@@ -175,31 +201,50 @@ extension ViewerWindow {
     /// Copy: the copies go to the Trash. Move: the files go back and the
     /// item returns to its old place in the list.
     func undoTransfer(_ receipt: FileOpReceipt, removed: [RemovedGroup]) {
-        windowUndoManager.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.redoTransfer(receipt) }
+        let redo = FileVersionStep()
+        // Nothing arrived then: there is nothing to do again.
+        if !receipt.items.isEmpty {
+            windowUndoManager.registerUndo(withTarget: redo) { [weak self, redo] _ in
+                _ = redo   // the target is not retained
+                MainActor.assumeIsolated { self?.redoTransfer(receipt) }
+            }
+            windowUndoManager.setActionName(receipt.kind == .copy ? "Copy" : "Move")
         }
-        windowUndoManager.setActionName(receipt.kind == .copy ? "Copy" : "Move")
         let ops = fileOps
-        let previous = trashChain
-        trashChain = Task { @MainActor [weak self] in
-            await previous?.value
+        flushPendingOrientation()
+        let order = trashOrder
+        trashChain = OrientationWrites.undoTransfer(receipt, after: trashChain) { [weak self] entry in
+            let (result, undone) = await SlowWork.watch("Undoing the \(receipt.kind == .copy ? "copy" : "move")", on: self?.contentRoot.toastHost) {
+                await TransferPlaces.watching(ops) { try await ops.undo(receipt) }
+            }
+            let notSaved = undone.notSaved
             var failure: (any Error)?
-            var notSaved = 0
-            do { notSaved = try await ops.undo(receipt) } catch { failure = error }
+            if case .failure(let error) = result { failure = error }
+            await OrientationWrites.undone(receipt, undone, entry)
+            SwappedPhotos.announce(receipt)
             guard let self else { return }
-            if receipt.kind == .move {
+            if let failure, undone.isNothing {
+                self.windowUndoManager.removeAllActions(withTarget: redo)
+                if OrientationWrites.isAway(failure) { self.registerTransferUndo(receipt, removed: removed) }
+            }
+            if receipt.kind == .move, !undone.isNothing {
                 let home = removed.filter { FileManager.default.fileExists(atPath: $0.group.primary.path) }
                 if !home.isEmpty { self.reinsert(home) }
             }
-            if let failure {
+            if let failure, let note = TransferPlaces.note(failure, receipt, undone) {
+                self.showPlaces(note)
+            } else if let failure {
                 self.contentRoot.toast(ToastContent(BackupNotice.appending(
                     to: FileTransferCopy.undoFailed(failure, folder: receipt.destination),
-                    notSaved: notSaved, of: receipt.items.count, leadNamesPhotos: false), kind: .error))
-            } else if let notice = BackupNotice.standaloneToast(lead: nil, notSaved: notSaved, of: receipt.items.count) {
+                    notSaved: notSaved, of: max(receipt.items.count, 1), leadNamesPhotos: false), kind: .error))
+            } else if let renamed = TransferPlaces.renamedBack(receipt, undone) {
+                self.contentRoot.toast(BackupNotice.toast(ToastContent(renamed), notSaved: notSaved, of: max(receipt.items.count, 1)))
+            } else if let notice = BackupNotice.standaloneToast(lead: nil, notSaved: notSaved, of: max(receipt.items.count, 1)) {
                 // This Undo has no message of its own: the sentence is its own toast (no Undo to lose).
                 self.contentRoot.toast(notice)
             }
         }
+        trashOrder = order
     }
 
     private func redoTransfer(_ receipt: FileOpReceipt) {

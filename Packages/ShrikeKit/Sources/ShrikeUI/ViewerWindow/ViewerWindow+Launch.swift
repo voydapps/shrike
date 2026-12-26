@@ -40,7 +40,8 @@ extension ViewerWindow {
         contentRoot.setImage(
             entry.image, index: index, total: list.count,
             sourceID: intent.sourceAt(index)?.id,
-            prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy
+            prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
+            readAt: entry.readAt
         )
         markDisplayed(index)
         ShrikeSignposts.launch.end("readyPhotoSetImage", set)
@@ -74,7 +75,8 @@ extension ViewerWindow {
         let set = ShrikeSignposts.launch.begin("readyPhotoSetImage")
         contentRoot.setImage(
             entry.image, index: index, total: list.count,
-            sourceID: sourceID, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy
+            sourceID: sourceID, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
+            readAt: entry.readAt
         )
         markDisplayed(index)
         ShrikeSignposts.launch.end("readyPhotoSetImage", set)

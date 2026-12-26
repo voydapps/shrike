@@ -95,3 +95,4 @@ The `browser` and `info-histogram` pictures (retaken on 16 November 2026):
 - Raw pixels: 3522 × 2478; display pixels: 2400 × 1689
 - `screenshots/full/viewer.webp`: 1034006 bytes; SHA256 `f1d3059e4539c3041b59f5eaa36152413cc92a5fbfb2ef9603c3f500f8203e75`
 - `screenshots/viewer.webp`: 584950 bytes; SHA256 `41397d8eba069a9decc3d988dcce07bce43731743ea367c19354da2886447343`
+- `screenshots/viewer-1200.webp`: 202190 bytes; SHA256 `598a739826a2573d510b5c25a609568bd24bc8ea4a4110680bd0cd900d836f23` (the full picture scaled to 1200 × 844 for narrow screens)

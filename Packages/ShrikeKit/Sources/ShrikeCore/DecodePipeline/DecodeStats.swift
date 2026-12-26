@@ -25,7 +25,7 @@ import Foundation
 /// Durations are in **seconds** (wall-clock). All three fields are
 /// drawn from the same sample window, so they're internally
 /// consistent — take the whole struct or don't, don't mix-and-match.
-public struct DecodeStats: Sendable, Hashable {
+public struct DecodeStats: Sendable, Equatable {
     /// Median duration in seconds. The primary prediction input.
     public let p50: TimeInterval
 

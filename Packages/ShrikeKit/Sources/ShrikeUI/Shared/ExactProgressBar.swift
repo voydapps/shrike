@@ -81,8 +81,10 @@ final class ExactProgressBar: NSView {
         layoutBars()
     }
 
+#if DEBUG
     /// The width of the filled part, in points (tests).
     var filledWidthForTesting: CGFloat { fill.frame.width }
+#endif
 
     private func layoutBars() {
         CATransaction.begin()

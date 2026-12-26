@@ -101,16 +101,18 @@ public actor DecodeStatsStore {
         guard let buffer = samples[format], buffer.count >= Self.minSamplesForStats else {
             return nil
         }
-        let sorted = buffer.sorted()
+        let sorted = buffer.coldSorted()
         let p50 = Self.percentile(of: sorted, at: 0.50)
         let p95 = Self.percentile(of: sorted, at: 0.95)
         return DecodeStats(p50: p50, p95: p95, count: sorted.count)
     }
 
+#if DEBUG
     /// Sample count for `format` — primarily a test hook.
     public func sampleCount(for format: ImageFormat) -> Int {
         samples[format]?.count ?? 0
     }
+#endif
 
     // MARK: - Percentile math
 

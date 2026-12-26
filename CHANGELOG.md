@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.2.37 - 2026-12-24
+
+### New
+- Photos that exist only in Shrike's backups, for example after a Replace that was cut off, are shown when Shrike starts and in Settings > Editing. You can put them back. The list shows the reason in full, and both ends of a long name.
+- Moving photos between two network disks keeps a safety copy for at least one day. If a photo is not at its new place afterwards, or was cut off or damaged, Shrike tells you and can put it back.
+- When photos cannot be copied or moved, Shrike says how many and why, and lists them.
+- Shrike says so when a slow disk holds up its work.
+- Photos that are locked in the Finder or protected in the camera can be copied, and the copy is locked too. Moving or replacing one says that it is locked before anything happens.
+
+### Faster
+- Printing needs much less memory, and rotated photos print faster. All photos are read before the print panel opens, and Shrike names any it cannot read.
+- One very large GIF, WebP or PNG no longer holds up the loading of other photos.
+- Rating many photos on a network disk no longer holds up the stars of other photos, and a rating does not wait while Shrike checks many photos on a slow disk.
+
+### Changed
+- Shrike compares every backup completely with the photo before it changes or replaces the photo.
+- Resize stops at 30,000 pixels a side and at 400 megapixels, and says so. Batch has the same limits and tells you before it starts.
+- Quitting while a contact sheet is being made asks first.
+- PDFs saved from the print panel no longer contain the location of a photo.
+- "Remove location" also removes position fields that some cameras and drones write under other names.
+- Batch errors say in plain words what went wrong.
+- The viewer's Info panel shows one tag per line, as the Browser does.
+- The privacy text names every way a photo can leave Shrike, such as Share and Open With.
+- Shrike no longer keeps its own list of recent folders that nothing used, and the old list is erased.
+
+### Fixed
+- Adding a tag no longer replaces the tags a photo already has.
+- When another app renames the photo you look at and removes another one at the same moment, Shrike no longer shows the wrong name. Trash, Rotate and stars act on the photo you see, also in Compare while the next photo loads.
+- Replace on a disk without a Trash keeps the old photo until the new one is completely copied. If something goes wrong, Shrike says so and keeps a copy.
+- The Replace question says when a disk has no Trash.
+- Shrike no longer closes when a very large panorama is shown at 100 %, or after a very large resize.
+- Rotate always turns the photo you see, also when it was moved or replaced a moment before.
+- In the viewer and in Compare, Delete moves only the photo you see to the Trash. If another program put a different photo at its place, Shrike says so and deletes nothing.
+- Compare shows the right turn and name of a photo that was turned or renamed in another window or pane, and shows changes saved in other windows.
+- Compare no longer shows black pictures when an open window gets other photos.
+- Undo of a move says when a photo is back but also still in the other folder. Undo also brings the replaced photo back when the new one was deleted, and says everything that went wrong.
+- Undo of a Move, Copy or Rotate stays and names the disk when the disk it needs is not connected, so you can try again. Undo of a Move or Copy also leaves a different disk with the same name alone. Network disks are not checked this way.
+- Undo of a move on a network disk no longer gives a photo the name "x 2.jpg" because the disk still shows a deleted name.
+- Rotate and Save work with very long file names. On a network disk, Shrike refuses names of 254 characters and more before it touches a photo, and no longer makes such names itself.
+- Photos with Korean, Japanese, Vietnamese or accented names are no longer refused as "too long", and Batch no longer shortens such names.
+- If a network disk still shows the name of a photo that was just deleted, Copy and Move say so and ask you to try again in a minute.
+- Undo of a Rotate, Save or Revert follows a photo that was renamed or moved, and never changes another photo that has its old name. If Shrike cannot be sure, it changes nothing and says so.
+- Undo and Redo of several turns work in Compare.
+- Rotate, Save and Revert work the first time on a photo that another program has just written to a network disk.
+- On a network disk, Move and Undo never delete a photo because the disk still shows the name of a copy that is gone.
+- If a save fails and the disk loses the photo, Shrike puts it back or keeps it safe in its backups.
+- Revert to Original works for photos that were locked when Shrike backed them up.
+- When another app changes, swaps or renames photos, the viewer always shows the photo its title names, and Rotate never turns one you do not see.
+- The Info panel follows a photo that is renamed. The title, Info panel and filmstrip follow a photo whose file is replaced or changed.
+- The viewer's Info panel no longer blinks when you change photos: it keeps its rows until the new values are there.
+- When only some of several photos could be moved, deleted, rotated or tagged, one message says which one stayed and why.
+- A photo that can no longer be read says so instead of showing its old picture.
+- An error message is no longer covered by the next message before you could read it.
+- A photo goes to the Trash at once, also while an Undo waits for a slow disk.
+- Copy, Move, Trash, Rename and Print right after Rotate use the turned photo. Rotating one photo in two windows keeps both turns.
+- A new photo with the name of an old one no longer shows the old photo's stars and flag.
+- Stars and flags stay with their photo after Undo, Redo, Replace and Revert, in every window, and also after a crash.
+- `{rating}` in Batch names is the rating you see in Shrike.
+- If two photos from a camera swap names and swap back, the newer stars stay, when Shrike stores ratings with the files.
+- A photo whose name changes only between capital and small letters stays in the list.
+- "Delete immediately" deletes only the photo you were asked about.
+- Two windows that copy or move into the same folder can no longer remove each other's photos.
+- Shrike no longer overwrites a photo that another app changed in the meantime.
+- An open edit stays on its photo when the photo is moved or deleted elsewhere, and it stays on screen when the file changes. Save says so when the photo is gone, keeps your edits, and works again when the photo is back.
+- A move that fails no longer splits a RAW + JPEG pair without telling you.
+- When only one file of a RAW + JPEG pair could be renamed, Shrike says what it is called now. A Batch puts it right at the next launch.
+- Move, Delete, Trash and Rename say when a folder cannot be read, instead of "no longer exists".
+- Photos opened through a symbolic link can be edited, rotated and reverted. The link stays a link.
+- Soft transparent edges and shadows are no longer too dark.
+- Resize no longer leaves a thin see-through line around the photo.
+- Batch rename with Keep Both adds " 2" when another photo of the batch keeps the name.
+- The filmstrip stays in place when photos arrive while all photos are selected.
+- A contact sheet that was cut off by a crash no longer leaves a hidden file behind.
+- The arrow keys move a focused slider while editing.
+- "More trackpad controls" in Settings > General opens with a click on its words and with VoiceOver.
+
 ## 0.2.36 - 2026-11-18
 
 ### Faster

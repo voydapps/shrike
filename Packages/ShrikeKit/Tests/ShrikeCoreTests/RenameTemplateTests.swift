@@ -164,4 +164,14 @@ final class RenameTemplateTests: XCTestCase {
         XCTAssertLessThanOrEqual(rows[0].newName.utf8.count, 255)
         XCTAssertTrue(rows[0].newName.hasSuffix(".jpeg"))
     }
+
+    /// As macOS lists it, with a Korean letter in three parts of 3 bytes: 40 letters are 120 bytes for a disk, not 360.
+    func testANameWithAccentsKeepsItsLetters() throws {
+        for (letter, count) in [("\u{D55C}", 40), ("\u{D55C}", 81), ("\u{1EC7}", 81), ("\u{E9}", 123)] {
+            let stem = String(repeating: letter, count: count)
+            let url = URL(fileURLWithPath: "/nonexistent/shrike/\(stem.decomposedStringWithCanonicalMapping).jpg")
+            let name = try RenameTemplate(parsing: "{name}_{counter}").plan(for: [url], fileExists: { _ in false })[0].newName
+            XCTAssertEqual(name, "\(stem)_1.jpg")
+        }
+    }
 }

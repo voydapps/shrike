@@ -65,17 +65,40 @@ public struct ImageGroup: Sendable, Hashable {
         }
     }
 
+    /// The constant fields, behind one reference: a group is copied all over the app, and copying
+    /// a `URL` in line at each place is a lot of code.
+    private final class Fields: Sendable {
+        let primary: URL
+        let companions: [Companion]
+        let primaryIsRAW: Bool
+        init(primary: URL, companions: [Companion], primaryIsRAW: Bool) {
+            self.primary = primary
+            self.companions = companions
+            self.primaryIsRAW = primaryIsRAW
+        }
+    }
+    private let fields: Fields
+
     /// The file to display.
-    public let primary: URL
+    public var primary: URL { fields.primary }
     /// Files that belong to the same shot, in input order.
-    public let companions: [Companion]
+    public var companions: [Companion] { fields.companions }
     /// True when `primary` itself is a RAW file (no display sibling).
-    public let primaryIsRAW: Bool
+    public var primaryIsRAW: Bool { fields.primaryIsRAW }
 
     public init(primary: URL, companions: [Companion] = [], primaryIsRAW: Bool = false) {
-        self.primary = primary
-        self.companions = companions
-        self.primaryIsRAW = primaryIsRAW
+        fields = Fields(primary: primary, companions: companions, primaryIsRAW: primaryIsRAW)
+    }
+
+    public static func == (a: ImageGroup, b: ImageGroup) -> Bool {
+        a.fields === b.fields
+            || (a.primary == b.primary && a.companions == b.companions && a.primaryIsRAW == b.primaryIsRAW)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(primary)
+        hasher.combine(companions)
+        hasher.combine(primaryIsRAW)
     }
 
     /// A RAW file is part of this shot — either a companion or the primary.
@@ -99,10 +122,12 @@ public struct ImageGroup: Sendable, Hashable {
         companions.first { $0.kind == .livePhotoMovie }?.url
     }
 
+#if DEBUG
     /// Sidecar files (`.xmp`, `.aae`).
     public var sidecarURLs: [URL] {
         companions.lazy.filter { $0.kind == .sidecar }.map(\.url)
     }
+#endif
 
     /// Primary first, then every companion. Use for trash / move / copy
     /// so culling removes the whole shot.
@@ -115,7 +140,7 @@ public struct ImageGroup: Sendable, Hashable {
 
 public enum ImageGrouping {
 
-    public struct Options: Sendable, Hashable {
+    public struct Options: Sendable, Equatable {
         /// Fold a RAW into the display file with the same basename.
         public var pairRAW: Bool
         /// Attach `.xmp` / `.aae` sidecars to their image.
@@ -319,13 +344,13 @@ public enum ImageGrouping {
         // RAW = the RAW types this Mac's ImageIO can decode (the one list in
         // ImageFormat). X3F and KDC can't be decoded: they only travel with
         // a display file of the same name.
-        add(ImageFormat.supportedRAWExtensions.sorted(), .raw)
-        add(ImageFormat.companionOnlyRAWExtensions.sorted(), .companionRAW)
+        add(ImageFormat.supportedRAWExtensions.coldSorted(), .raw)
+        add(ImageFormat.companionOnlyRAWExtensions.coldSorted(), .companionRAW)
         add(["xmp", "aae"], .sidecar)
         add(["mov"], .movie)
         // Every other supported image type is a display file too, so a
         // `.jp2` + `.CR2` shot still pairs.
-        add(ImageFormat.supportedExtensions.sorted(), .display(priority: 3))
+        add(ImageFormat.supportedExtensions.coldSorted(), .display(priority: 3))
         return map
     }()
 

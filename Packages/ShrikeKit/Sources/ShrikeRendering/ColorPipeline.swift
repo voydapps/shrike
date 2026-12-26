@@ -125,23 +125,6 @@ public enum ColorPipeline {
         )
     }
 
-    /// Probe the Metal-view's current `NSScreen` for EDR headroom (>1.0 means HDR).
-    @MainActor
-    public static func edrHeadroom(for screen: NSScreen?) -> CGFloat {
-        guard let screen else { return 1.0 }
-        return screen.maximumExtendedDynamicRangeColorComponentValue
-    }
-
-    /// Detect the presence of a HDR gain map aux image. Returns whether one
-    /// exists so the UI can badge the image as HDR.
-    public static func hasHDRGainMap(at url: URL) -> Bool {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
-        let aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
-            src, 0, kCGImageAuxiliaryDataTypeHDRGainMap
-        )
-        return aux != nil
-    }
-
     // MARK: - Test surface (pure functions)
 
     /// Apply the sRGB → linear transfer function (piecewise). Used by
@@ -152,6 +135,7 @@ public enum ColorPipeline {
         return pow((v + 0.055) / 1.055, 2.4)
     }
 
+#if DEBUG
     /// Convert a tagged-sRGB `(r, g, b)` triplet in 0…1 to the working
     /// color space used by the Metal layer. Pure function: runs a sample
     /// through CoreImage with the same context used by `normalized(_:)`
@@ -211,6 +195,7 @@ public enum ColorPipeline {
             return sign * (1.0 + Double(frac) / 1024.0) * pow(2.0, Double(exp - 15))
         }
     }
+#endif
 }
 
 // CIContext is expensive; share one (Metal-backed if possible).

@@ -31,7 +31,7 @@ public enum FileVerb: String, Sendable, Hashable, CaseIterable, Codable {
 }
 
 /// One set slot, as shown in menus ("1  Selects").
-public struct DestinationSlot: Sendable, Hashable {
+public struct DestinationSlot: Sendable, Equatable {
     /// 1–9, the key that runs it.
     public let number: Int
     /// The folder as last stored. Call `DestinationSlots.resolve(_:)` before
@@ -47,7 +47,7 @@ public struct DestinationSlot: Sendable, Hashable {
     }
 }
 
-public enum DestinationSlotError: Error, Sendable, Hashable {
+public enum DestinationSlotError: Error, Sendable, Equatable {
     /// Slot `number` has no folder (or `number` is not 1–9).
     case empty(Int)
     /// The folder can't be found — usually a disconnected disk. `name` fills
@@ -168,7 +168,7 @@ public struct DestinationSlots: Sendable {
 
     // MARK: Storage
 
-    struct Entry: Codable, Hashable {
+    struct Entry: Codable, Equatable {
         var path: String?
         var bookmark: Data?
         var name: String?

@@ -366,6 +366,7 @@ final class ContactSheetSheet: NSObject, NSTextFieldDelegate {
 
     // MARK: Test seams
 
+#if DEBUG
     static func makeForTesting(scope: ContactSheetScope, initial: ContactSheetOptions,
                                completion: @escaping (ContactSheetRequest?) -> Void) -> ContactSheetSheet {
         let sheet = ContactSheetSheet(scope: scope, initial: initial)
@@ -390,6 +391,7 @@ final class ContactSheetSheet: NSObject, NSTextFieldDelegate {
     func stepForTesting() { stepperChanged() }
     func exportForTesting() { exportClicked() }
     func cancelForTesting() { cancelClicked() }
+#endif
 }
 
 // MARK: - The Browser's flow
@@ -453,7 +455,15 @@ extension BrowserWindowController {
         let name = url.lastPathComponent
         contactSheetExport?.cancel()
         toast(ContactSheetForm.progressText(0), actionTitle: "Stop", progress: 0) { [weak self] in self?.contactSheetExport?.cancel() }
-        contactSheetExport = Task { @MainActor [weak self] in
+        // Open work until the file is in place: ⌘Q asks about it, and the
+        // system does not end Shrike in the middle.
+        let work = ActiveWork.shared.begin(kind: .transfer, detail: name)
+        let id = UUID()
+        let export = Task { @MainActor [weak self] in
+            defer {
+                ActiveWork.shared.end(work)
+                Self.contactSheetsRunning[id] = nil
+            }
             var shown = 0
             do {
                 for try await fraction in ContactSheetRenderer.render(groups, options: options,
@@ -474,8 +484,15 @@ extension BrowserWindowController {
                 self.contactSheetSavedForTesting?(nil)
             }
         }
+        contactSheetExport = export
+        Self.contactSheetsRunning[id] = export
     }
 
+    /// Every contact sheet being made, in any window (the quit question).
+    static var contactSheetsRunning: [UUID: Task<Void, Never>] = [:]
+
+#if DEBUG
     /// Waits for the contact sheet being made (tests).
     func waitForContactSheet() async { await contactSheetExport?.value }
+#endif
 }

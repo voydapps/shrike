@@ -27,7 +27,7 @@ public enum DestinationChoice: Sendable, Hashable {
 /// The second key of a `C` / `M` chord. Pure — safe for unit tests.
 public enum FileChord {
 
-    public enum Followup: Sendable, Hashable {
+    public enum Followup: Sendable, Equatable {
         case run(FileVerb, DestinationChoice)
         /// Esc: cancel the chord and do nothing else.
         case cancel
@@ -100,16 +100,50 @@ enum FileTransferCopy {
             if case .destinationUnavailable = ops { return "\(base) — the folder no longer exists." }
             if let reason = FileActionCopy.reason(for: ops) { return "\(base) — \(reason)." }
         }
-        return "\(base)."
+        return [base + ".", ErrorReason.sentence(error)].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// "Couldn't undo — “Selects” no longer exists."
+    /// Some of several photos failed: "Copied 60 of 100 photos to “Photos”.
+    /// 40 weren't copied. The disk is full." The reason is there when it is
+    /// the same for all; the list names each one's.
+    /// `inBoth`: of the `done` ones, those another app changed during a move,
+    /// so they are in the old folder too.
+    static func partlyFailed(_ verb: FileVerb, done: Int, inBoth: [TransferMiss] = [], failed: Int, skipped: Int = 0, total: Int, folder: URL,
+                             reasons: [String?], cancelled: Bool) -> String {
+        let past = verb == .copy ? "copied" : "moved"
+        let target = "“\(folder.lastPathComponent)”"
+        let same = Set(reasons).count == 1 ? reasons.first ?? nil : nil
+        let left = skipped == 0 ? nil : skipped == 1 ? "1 was skipped." : "\(skipped) were skipped."
+        let parts: [String?] = done == 0
+            ? ["Couldn't \(verb == .copy ? "copy" : "move") \(failed) of \(total) photos to \(target).", same, left]
+            : ["\(past.capitalized) \(done == total ? "\(total)" : "\(done) of \(total)") photos to \(target).", left,
+               failed == 0 ? nil : "\(failed) \(failed == 1 ? "wasn't" : "weren't") \(past).", failed == 0 ? nil : same,
+               TransferPlaces.inBothSentence(inBoth)]
+        return (parts + [cancelled ? "The rest were canceled." : nil]).compactMap { $0 }.joined(separator: " ")
+    }
+
+    static func failureListTitle(_ verb: FileVerb, count: Int, inBoth: Int = 0) -> String {
+        let past = verb == .copy ? "copied" : "moved"
+        let failed = count == 1 ? "1 photo wasn't \(past)" : "\(count) photos weren't \(past)"
+        let both = inBoth == 1 ? "1 photo is in both folders" : "\(inBoth) photos are in both folders"
+        return inBoth == 0 ? failed : count == 0 ? both : failed + ", " + both
+    }
+
+    /// One line per photo: "IMG_0061.jpg: The disk is full."
+    static func failureList(_ verb: FileVerb, _ failures: [TransferMiss]) -> String {
+        failures.map { failure in
+            let name = failure.group.displayName
+            return TransferPlaces.listLine(verb, failure).map { "\(name): \($0)" } ?? name
+        }.joined(separator: "\n")
+    }
+
+    /// "Couldn't undo — “Selects” no longer exists.", or the error's own reason.
     static func undoFailed(_ error: any Error, folder: URL) -> String {
         switch error as? FileOpsError {
         case .notFound(let url)?, .destinationUnavailable(let url)?:
             return "Couldn't undo — “\(url.lastPathComponent)” no longer exists."
         default:
-            return "Couldn't undo — “\(folder.lastPathComponent)” no longer exists."
+            return ["Couldn't undo.", ErrorReason.sentence(error)].compactMap { $0 }.joined(separator: " ")
         }
     }
 
@@ -127,14 +161,36 @@ enum FileTransferCopy {
     }
     static let conflictMessage = "Replacing it moves the existing file to the Trash."
 
+    /// What Replace does with the old file on this disk. Without a Trash the
+    /// file is deleted and only Shrike's own backup is left, for `days` days.
+    static func conflictMessage(trash: TrashAvailability, alsoReplacing extra: [String], backupDays days: Int?) -> String {
+        guard trash != .yes else { return conflictMessage(alsoReplacing: extra) }
+        guard days != nil else {
+            // Without a backup nothing may be deleted: Replace stops with an error.
+            return trash == .no ? "This disk has no Trash, and Shrike can't keep a backup now, so the file can't be replaced."
+                : conflictMessage(alsoReplacing: extra) + " If this disk has no Trash, the file can't be replaced."
+        }
+        let others = names(extra)
+        let belongs = extra.count == 1 ? "it belongs" : "they belong"
+        let kept = days.map { " Shrike keeps a backup for \($0) \($0 == 1 ? "day" : "days"), so Undo can bring it back." } ?? ""
+        if trash == .no {
+            return "This disk has no Trash. Replacing it deletes the existing file."
+                + (extra.isEmpty ? "" : " Replace also deletes \(others), because \(belongs) to the same photo.") + kept
+        }
+        return conflictMessage(alsoReplacing: extra) + " If this disk has no Trash, "
+            + (extra.isEmpty ? "the file is deleted instead." : "the files are deleted instead.") + kept
+    }
+
+    private static func names(_ extra: [String]) -> String {
+        extra.prefix(4).map { "“\($0)”" }.joined(separator: ", ") + (extra.count > 4 ? " and \(extra.count - 4) more" : "")
+    }
+
     /// The same line, naming the other files of the same photo that Replace
     /// also moves to the Trash (a RAW or sidecar with the same name). Undo
     /// puts them back.
     static func conflictMessage(alsoReplacing extra: [String]) -> String {
         guard !extra.isEmpty else { return conflictMessage }
-        let shown = extra.prefix(4).map { "“\($0)”" }.joined(separator: ", ")
-        let more = extra.count > 4 ? " and \(extra.count - 4) more" : ""
-        return conflictMessage + " Replace also moves \(shown)\(more) to the Trash, because "
+        return conflictMessage + " Replace also moves \(names(extra)) to the Trash, because "
             + (extra.count == 1 ? "it belongs" : "they belong") + " to the same photo."
     }
 
@@ -217,6 +273,30 @@ enum FileTransferCopy {
     }
 }
 
+// MARK: - Trash check
+
+/// Whether the disk of a folder has a Trash.
+enum TrashAvailability: Sendable, Equatable {
+    case yes, no
+    /// A local disk nobody trashed anything on yet looks the same as one
+    /// without a Trash: macOS makes the folder at the first use.
+    case unknown
+
+    /// Disk calls: never on the main thread. Creates nothing.
+    static func check(_ folder: URL) -> TrashAvailability {
+        let found = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                 appropriateFor: folder, create: false)
+        let isLocal = (try? folder.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal
+        return decide(found: found != nil, isLocal: isLocal)
+    }
+
+    static func decide(found: Bool, isLocal: Bool?) -> TrashAvailability {
+        if found { return .yes }
+        // Network shares have none; macOS never adds one later.
+        return isLocal == false ? .no : .unknown
+    }
+}
+
 // MARK: - Coordinator
 
 /// One per window. Resolves destinations (slots, panel, the missing-destination alert), asks
@@ -245,6 +325,10 @@ final class FileTransferCoordinator {
     /// the name-clash sheet.
     var panelResponder: ((String) -> URL?)?
     var conflictResponder: ((FileConflict) async -> ConflictAnswer)?
+    /// Runs off the main thread. Test seam.
+    var trashCheck: @Sendable (URL) -> TrashAvailability = TrashAvailability.check
+    /// False without a backup store: Replace then can't delete anything.
+    var keepsBackups = true
     /// Every conflict asked this session (tests).
     private(set) var conflictsAsked = 0
 
@@ -383,13 +467,15 @@ final class FileTransferCoordinator {
         if let conflictResponder { return await conflictResponder(conflict) }
         let incoming = conflict.incoming.primary
         let existing = conflict.existingPrimary ?? conflict.existing.first ?? incoming
-        let details = await Task.detached(priority: .userInitiated) {
-            FileTransferCopy.conflictDetails(existing: existing, incoming: incoming)
+        let folder = conflict.destinationFolder, checkTrash = trashCheck
+        let (details, trash, extra) = await Task.detached(priority: .userInitiated) {
+            (FileTransferCopy.conflictDetails(existing: existing, incoming: incoming), checkTrash(folder),
+             conflict.allOtherFilesReplaced.map(\.lastPathComponent))
         }.value
         if stop?.isStopped == true { return ConflictAnswer(.skip) }
         let alert = ShrikeAlert.make(
             message: FileTransferCopy.conflictTitle(existing.lastPathComponent, folder: conflict.destinationFolder),
-            information: FileTransferCopy.conflictMessage(alsoReplacing: conflict.allOtherFilesReplaced.map(\.lastPathComponent)),
+            information: FileTransferCopy.conflictMessage(trash: trash, alsoReplacing: extra, backupDays: keepsBackups ? Prefs.backupRetentionDays : nil),
             buttons: [.cancel("Skip"), ShrikeAlert.Button("Replace"), ShrikeAlert.Button("Keep Both", role: .default)]
         )
         let label = NSTextField(wrappingLabelWithString: details)
@@ -471,6 +557,37 @@ final class FileTransferCoordinator {
         let cancelled: Bool
         let total: Int
 
+        /// The photos of `groups` that did not arrive although they should
+        /// have. An error of the whole run counts for all that are left.
+        func misses(of groups: [ImageGroup]) -> [TransferMiss] {
+            let landed = Set(items.map(\.source.primary))
+            // A photo in both folders is in `failures` too; it did arrive.
+            var all = failures.filter { !landed.contains($0.group.primary) }.map { TransferMiss(group: $0.group, error: $0.error) }
+            guard let error else { return all }
+            let known = Set(items.map(\.source.primary) + skipped.map(\.group.primary) + all.map(\.group.primary))
+            all += groups.filter { !known.contains($0.primary) }.map { TransferMiss(group: $0, error: error) }
+            return all
+        }
+
+        /// Photos that arrived and are still in the old folder too.
+        var inBoth: [TransferMiss] {
+            let landed = Set(items.map(\.source.primary))
+            return failures.filter { landed.contains($0.group.primary) }.map { TransferMiss(group: $0.group, error: $0.error) }
+        }
+
+        /// The photos that left the old folder: only these leave a list.
+        var gone: [FileOpReceipt.Item] { items.filter(\.keptSources.isEmpty) }
+        /// Of some photos only the RAW or another file stayed: the shown one left.
+        var goneInPart: [FileOpReceipt.Item] { items.filter { !$0.keptSources.isEmpty && !$0.keptSources.contains($0.source.primary) } }
+
+        /// Of the only photo: its files are not where one would look for them.
+        func note(_ verb: FileVerb) -> TransferPlaces.Note? {
+            if let item = items.first(where: { !$0.keptSources.isEmpty }) {
+                return TransferPlaces.inBoth(item, failures.first { $0.group.primary == item.source.primary }?.error)
+            }
+            return failures.first.flatMap { TransferPlaces.note(verb == .copy ? .copy : .move, $0.error, receipt: receipt) }
+        }
+
         /// What landed (empty when nothing did).
         var items: [FileOpReceipt.Item] { receipt?.items ?? [] }
     }
@@ -480,8 +597,9 @@ final class FileTransferCoordinator {
     /// task to stop it: finished files stay and are in the receipt.
     /// `reservation`: taken when the user started this transfer;
     /// without one the run reserves itself. Released on every return.
+    /// `onReplaced`: the photos that a new one has just taken away.
     func run(_ verb: FileVerb, _ groups: [ImageGroup], to folder: URL, ops: FileOps,
-             reservation: TransferReservation? = nil) async -> Outcome {
+             reservation: TransferReservation? = nil, onReplaced: (([ReplacedFile]) async -> Void)? = nil) async -> Outcome {
         let reserved = reservation ?? Self.reserve(verb, total: groups.count)
         defer { Self.release(reserved) }
         #if DEBUG
@@ -530,9 +648,15 @@ final class FileTransferCoordinator {
             box.ticket = self.showProgress(verb, last)
         }
         var failure: (any Error)?
+        var told = 0
         do {
             for try await progress in stream {
                 box.last = progress
+                let items = progress.receipt.items
+                while told < items.count {
+                    await onReplaced?(items[told].replaced)
+                    told += 1
+                }
                 Self.running[runID]?.completed = progress.completed
                 if box.visible, !progress.isFinished, let ticket = box.ticket {
                     box.ticket = updateProgressToast(progressContent(verb, progress), ticket)
@@ -672,7 +796,9 @@ final class FileTransferCoordinator {
         hud = nil
     }
 
+#if DEBUG
     var isHUDVisible: Bool { hud != nil }
+#endif
 
     private func showHUD(_ verb: FileVerb) {
         // A viewer's content view is its split view; the
@@ -811,7 +937,9 @@ final class DestinationHUDView: NSView {
     static let nominalWidth: CGFloat = 360
     static let minimumWidth: CGFloat = 216
     static let sideMargin: CGFloat = 12
+#if DEBUG
     var panelFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return panel.frame }
+#endif
 
     /// Gap between the HUD and the edges it is clamped to.
     static let margin: CGFloat = 12
@@ -838,8 +966,10 @@ final class DestinationHUDView: NSView {
         NSLayoutConstraint.activate(layoutRectClamps)
     }
 
+#if DEBUG
     /// Test seam: the panel's frame in window coordinates.
     var panelFrameInWindowForTesting: NSRect { panel.convert(panel.bounds, to: nil) }
+#endif
 
     func reload(slots: [DestinationSlot?], last: URL?) {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -995,4 +1125,33 @@ final class DestinationHUDRow: NSView {
 /// Holds the reservation taken in the panel's OK turn.
 @MainActor final class ReservationBox {
     var reservation: FileTransferCoordinator.TransferReservation?
+}
+
+/// A photo that was not copied or moved, and why.
+struct TransferMiss {
+    let group: ImageGroup
+    let error: any Error
+}
+
+/// The names of the photos a copy / move left behind, each with its reason,
+/// in a list that scrolls and can be copied.
+@MainActor
+enum TransferFailureList {
+    static func alert(_ verb: FileVerb, _ missing: [TransferMiss], inBoth: [TransferMiss] = []) -> NSAlert {
+        let failures = missing + inBoth
+        let title = FileTransferCopy.failureListTitle(verb, count: missing.count, inBoth: inBoth.count)
+        let alert = ShrikeAlert.make(message: title,
+                                     buttons: [ShrikeAlert.Button("OK", role: .default)])
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 160)
+        scroll.borderType = .bezelBorder
+        if let text = scroll.documentView as? NSTextView {
+            text.isEditable = false
+            text.font = ChromeTypography.font(11)
+            text.string = FileTransferCopy.failureList(verb, failures)
+            text.setAccessibilityLabel(title)
+        }
+        alert.accessoryView = scroll
+        return alert
+    }
 }

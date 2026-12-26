@@ -75,6 +75,7 @@ extension NSButton {
         }
     }
 
+#if DEBUG
     /// What `useAccentFill()` set, for tests: "prominent" (26+) or "accent" (before).
     var accentFillMechanism: String {
         if #available(macOS 26, *) {
@@ -82,4 +83,5 @@ extension NSButton {
         }
         return bezelColor == .controlAccentColor ? "accent" : "other"
     }
+#endif
 }

@@ -77,7 +77,7 @@ final class CropAndPhotoAccessibilityTests: XCTestCase {
         let ctx = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        content.setImage(try XCTUnwrap(ctx.makeImage()), index: 0, total: 1)
+        content.setImage(try XCTUnwrap(ctx.makeImage()), index: 0, total: 1, readAt: .now)
         XCTAssertFalse(content.photoAccessibility.isPreview)
         content.refreshPhotoAccessibilityValue(post: false)
         XCTAssertFalse((content.imageView.accessibilityValue() as? String)?.hasPrefix("Preview.") ?? true)

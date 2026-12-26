@@ -32,10 +32,10 @@
 
 import Foundation
 import AppKit
-import ShrikeCore
 import CoreGraphics
 import CoreText
 import ShrikeCore
+import ShrikeIO
 
 // MARK: - Options
 
@@ -58,7 +58,7 @@ public enum ContactSheetCaption: String, Sendable, CaseIterable, Codable {
     case fileNameAndDate
 }
 
-public struct ContactSheetOptions: Sendable, Hashable {
+public struct ContactSheetOptions: Sendable, Equatable {
     public static let columnRange = 3...8
 
     public var title: String
@@ -273,7 +273,8 @@ public enum ContactSheetRenderer {
         progress(0)
 
         let folder = url.deletingLastPathComponent()
-        let tmp = folder.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        TemporaryFileSweeper.sweep(in: folder)          // old crash leftovers
+        let tmp = folder.appendingPathComponent(TemporaryFileSweeper.hiddenTempName(for: url.lastPathComponent, marker: "shrikesheet"))
         var mediaBox = CGRect(origin: .zero, size: layout.pageSize)
         let info: [CFString: Any] = [kCGPDFContextTitle: options.title, kCGPDFContextCreator: "Shrike"]
         guard let ctx = CGContext(tmp as CFURL, mediaBox: &mediaBox, info as CFDictionary) else {

@@ -40,39 +40,12 @@ final class ZoomBadgeView: HUDSurfaceView {
         label.stringValue = "\(Int((z * 100).rounded())) %"
     }
 
+#if DEBUG
     var textForTesting: String { label.stringValue }
+#endif
 }
 
 // MARK: - Toast (neutral feedback)
-
-@MainActor
-final class ToastView: HUDSurfaceView {
-
-    private let label = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        glassShape = .capsule
-
-        label.font = ChromeTypography.font(12, weight: .medium)
-        label.textColor = .white
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func show(message: String) {
-        label.stringValue = message
-    }
-}
 
 // MARK: - Error overlay
 
@@ -260,7 +233,9 @@ final class ErrorOverlayView: NSView {
         }
     }
 
+#if DEBUG
     var buttonsAreStackedForTesting: Bool { layoutSubtreeIfNeeded(); return buttonStack?.orientation == .vertical }
+#endif
 
     /// Only the card takes clicks; the rest of the overlay lets them through.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -287,6 +262,7 @@ final class ErrorOverlayView: NSView {
     @objc private func nextTapped(_ sender: Any?) { onNext?() }
     @objc private func revealTapped(_ sender: Any?) { onReveal?() }
 
+#if DEBUG
     var cardFrameForTesting: NSRect { layoutSubtreeIfNeeded(); return container.frame }
     var bodyLineCountForTesting: Int {
         layoutSubtreeIfNeeded()
@@ -298,6 +274,7 @@ final class ErrorOverlayView: NSView {
         body.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: Self.bodyWidth, height: 10_000)).height ?? 0
     }
     var bodyForTesting: NSTextField { body }
+#endif
 }
 
 // MARK: - Live Photo badge
@@ -421,7 +398,9 @@ final class LivePhotoBadgeView: HUDSurfaceView {
         hoverTimer = nil
     }
 
+#if DEBUG
     var isHoverPending: Bool { hoverTimer != nil }
+#endif
 
     override var isHidden: Bool {
         didSet { if isHidden { cancelHover() } }

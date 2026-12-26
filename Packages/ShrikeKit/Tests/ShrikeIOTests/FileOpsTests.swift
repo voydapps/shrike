@@ -148,6 +148,20 @@ final class FileOpsTests: XCTestCase {
         XCTAssertEqual(readString(tmp.url.appendingPathComponent("cam/DSC_0042.jpg")), "newcomer")
     }
 
+    /// One of three is gone from the Trash: every photo that came back is named with what it was.
+    func testRestoreNamesTheSourceOfEachPhoto() async throws {
+        let groups = try ["a.jpg", "b.jpg", "c.jpg"].map { try group([$0], in: "cam") }
+        let ops = makeOps()
+        let receipt = try await ops.trash(groups)
+        try FileManager.default.removeItem(at: receipt.items[0].files[0].trashed)
+        try tmp.file("c.jpg", "newcomer", in: "cam")
+        let result = try await ops.restore(receipt)
+        XCTAssertEqual(result.photos.map(\.source), [groups[1], groups[2]])
+        XCTAssertEqual(result.photos.map { $0.now.primary.lastPathComponent }, ["b.jpg", "c 2.jpg"])
+        XCTAssertEqual(result.failures.map(\.group), [groups[0]])
+        XCTAssertEqual(result.groups, result.photos.map(\.now))
+    }
+
     func testRestoreFailsWhenNoLongerInTrash() async throws {
         let g = try group(["a.jpg"], in: "cam")
         let ops = makeOps()
@@ -175,7 +189,7 @@ final class FileOpsTests: XCTestCase {
         for url in g.allURLs { XCTAssertTrue(exists(url)) }
 
         // Alert A1 → Delete.
-        try await ops.deleteImmediately(g)
+        try await ops.deleteImmediately(g, asSeen: PhotoStamp(of: g))
         for url in g.allURLs { XCTAssertFalse(exists(url)) }
     }
 
@@ -621,13 +635,18 @@ final class FileOpsTests: XCTestCase {
         try tmp.file("external.jpg", in: "watched")   // a change made outside Shrike
 
         var seen = FolderChange()
-        let deadline = ContinuousClock.now + .seconds(5)
+        // Deadline: if FSEvents delivers nothing, stopping the watcher ends the loop below.
+        let timeout = Task { try await Task.sleep(for: .seconds(30)); watcher.stop() }
         for await change in watcher.changes {
             seen.added += change.added
             seen.removed += change.removed
-            if !seen.added.isEmpty || ContinuousClock.now > deadline { break }
+            if !seen.added.isEmpty { break }
         }
+        timeout.cancel()
         watcher.stop()
+        if seen.added.isEmpty {
+            XCTFail("no added file was reported within 30 s: FSEvents did not deliver external.jpg")
+        }
         XCTAssertEqual(seen.added.map(\.lastPathComponent), ["external.jpg"])
         XCTAssertTrue(seen.removed.isEmpty, "Shrike's own trash must not come back as a removal")
     }

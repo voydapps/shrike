@@ -150,7 +150,11 @@ final class FolderScannerTests: XCTestCase {
         try await FolderScanner.imageGroups(in: dir, grouping: .default)
     }
 
-    // MARK: siblingFolders
+    // MARK: neighbour folders
+
+    private func neighbours(of folder: URL) async -> (previous: URL?, next: URL?) {
+        (await FolderScanner.adjacentFolder(of: folder, .previous), await FolderScanner.adjacentFolder(of: folder, .next))
+    }
 
     func testSiblingFoldersSkipEmptyHiddenAndFiles() async throws {
         for (folder, file) in [("Day 1", "a.jpg"), ("Day 2", "b.jpg"), ("Day 3", nil),
@@ -161,17 +165,14 @@ final class FolderScannerTests: XCTestCase {
         try tmp.file("Day 2.5.jpg")   // a file, not a folder
         let day2 = tmp.url.appendingPathComponent("Day 2", isDirectory: true)
 
-        let siblings = await FolderScanner.siblingFolders(of: day2)
+        let siblings = await neighbours(of: day2)
         XCTAssertEqual(siblings.previous?.lastPathComponent, "Day 1")
         XCTAssertEqual(siblings.next?.lastPathComponent, "Day 10", "Day 3 is empty; natural sort puts 10 after 3")
 
         let day10 = tmp.url.appendingPathComponent("Day 10", isDirectory: true)
-        let fromTen = await FolderScanner.siblingFolders(of: day10)
+        let fromTen = await neighbours(of: day10)
         XCTAssertEqual(fromTen.previous?.lastPathComponent, "Day 2")
         XCTAssertNil(fromTen.next, "Day 11 has no image")
-
-        let prev = await FolderScanner.adjacentFolder(of: day10, .previous)
-        XCTAssertEqual(prev?.lastPathComponent, "Day 2")
     }
 
     func testSiblingFoldersDoNotRecurse() async throws {
@@ -179,7 +180,7 @@ final class FolderScannerTests: XCTestCase {
         try tmp.file("a.jpg", in: "A")
         let nested = try tmp.dir("B/deeper")
         try Data("x".utf8).write(to: nested.appendingPathComponent("deep.jpg"))
-        let siblings = await FolderScanner.siblingFolders(of: a)
+        let siblings = await neighbours(of: a)
         XCTAssertNil(siblings.next, "B has an image only two levels down")
     }
 
@@ -190,14 +191,15 @@ final class FolderScannerTests: XCTestCase {
         try Data("x".utf8).write(to: outside.appendingPathComponent("o.jpg"))
         let link = tmp.url.appendingPathComponent("B-link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
-        let siblings = await FolderScanner.siblingFolders(of: a)
+        let siblings = await neighbours(of: a)
         XCTAssertEqual(siblings.next?.lastPathComponent, "zz-outside-target")
         XCTAssertNotEqual(siblings.next?.lastPathComponent, "B-link")
     }
 
     func testSiblingFoldersAtRootIsEmpty() async {
-        let siblings = await FolderScanner.siblingFolders(of: URL(fileURLWithPath: "/"))
-        XCTAssertEqual(siblings, .none)
+        let siblings = await neighbours(of: URL(fileURLWithPath: "/"))
+        XCTAssertNil(siblings.previous)
+        XCTAssertNil(siblings.next)
     }
 
     func testContainsImage() throws {

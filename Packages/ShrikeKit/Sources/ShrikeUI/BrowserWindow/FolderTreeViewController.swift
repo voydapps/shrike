@@ -174,6 +174,7 @@ public final class FolderTreeViewController: NSViewController {
     /// volume list: it runs when the list arrives (the folder's disk is not
     /// "ejected", only not listed yet).
     private var deferredReveal: (() -> Void)?
+#if DEBUG
     /// Tests that own the Locations roots: drops the pending off-main check
     /// and treats `volumes` as the known list.
     func stopSidebarChecksForTesting(volumes: [SidebarVolume]) {
@@ -191,14 +192,17 @@ public final class FolderTreeViewController: NSViewController {
     }
     var hasDeferredRevealForTesting: Bool { deferredReveal != nil }
     var volumesKnownForTesting: Bool { volumesKnown }
+#endif
     private var volumeListPending = false
     private var checkTask: Task<Void, Never>?
     private var checkGeneration = 0
 
+#if DEBUG
     /// Waits for the running sidebar check (tests).
     func sidebarChecksFinished() async {
         while let task = checkTask { await task.value; if checkTask == nil || checkTask == task { break } }
     }
+#endif
 
     /// Checks Favorites and the Workspace (and lists the volumes when asked)
     /// off the main thread; rows that differ from what is shown are applied
@@ -420,8 +424,10 @@ public final class FolderTreeViewController: NSViewController {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
+#if DEBUG
     /// Test seam: the sidebar's vertical scroll offset.
     var scrollOffsetForTesting: CGFloat { scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top }
+#endif
 
     /// Follow the Browser's hidden-file policy without rebuilding global roots
     /// or listing collapsed folders. Only already-instantiated caches are invalidated.
@@ -659,16 +665,20 @@ public final class FolderTreeViewController: NSViewController {
         }
     }
 
+#if DEBUG
     /// Test seams.
     var outlineViewForTesting: NSOutlineView { outlineView }
+#endif
     var focusView: NSView { outlineView }
     var onTab: ((Bool) -> Bool)? {
         get { outlineView.onTab }
         set { outlineView.onTab = newValue }
     }
+#if DEBUG
     func cellForTesting(row: Int) -> SidebarRowCell? {
         outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarRowCell
     }
+#endif
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -1913,8 +1923,10 @@ final class SidebarRowCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+#if DEBUG
     /// Test seam.
     var iconViewForTesting: NSImageView { iconView }
+#endif
 
     func setLoading(_ loading: Bool) {
         // The name gives way to the spinner only while a read is slow.
@@ -1930,7 +1942,9 @@ final class SidebarRowCell: NSTableCellView {
         if loading { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
 
+#if DEBUG
     var isShowingSpinner: Bool { !spinner.isHidden }
+#endif
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

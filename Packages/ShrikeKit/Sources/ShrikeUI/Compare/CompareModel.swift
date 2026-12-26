@@ -32,7 +32,7 @@ public enum CompareSources {
     /// Browser: 2–4 selected = those; 1 = it and the next; over 4 = the
     /// first 4. `selected` are indices into `list` (the visible items).
     public static func fromBrowser(list: [ImageGroup], selected: [Int]) -> CompareRequest? {
-        let valid = selected.filter { list.indices.contains($0) }.sorted()
+        let valid = Array(selected).filter { list.indices.contains($0) }.sorted()
         switch valid.count {
         case 0:
             return nil

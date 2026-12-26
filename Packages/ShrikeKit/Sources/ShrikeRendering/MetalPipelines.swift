@@ -71,7 +71,8 @@ public final class MetalPipelines: @unchecked Sendable {
         pd.colorAttachments[0].isBlendingEnabled = true
         pd.colorAttachments[0].rgbBlendOperation = .add
         pd.colorAttachments[0].alphaBlendOperation = .add
-        pd.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        // The shader's colour is already multiplied by its alpha.
+        pd.colorAttachments[0].sourceRGBBlendFactor = .one
         pd.colorAttachments[0].sourceAlphaBlendFactor = .one
         pd.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         pd.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha

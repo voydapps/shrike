@@ -58,7 +58,9 @@ final class SlideshowSheet: NSObject, NSTextFieldDelegate {
     private var settings: SlideshowSettings
     private var panel: NSPanel?
     private var plainShowLine: NSTextField?
+#if DEBUG
     var plainShowLineForTesting: NSTextField? { plainShowLine }
+#endif
     private let allRadio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
     private let selectedRadio = NSButton(radioButtonWithTitle: "", target: nil, action: nil)
     private let intervalField = NSTextField()
@@ -227,6 +229,7 @@ final class SlideshowSheet: NSObject, NSTextFieldDelegate {
 
     // MARK: Test seams
 
+#if DEBUG
     /// Builds the sheet's panel without showing it.
     static func makeForTesting(scope: SlideshowScope, settings: SlideshowSettings,
                                completion: @escaping (SlideshowRequest?) -> Void) -> SlideshowSheet {
@@ -240,6 +243,7 @@ final class SlideshowSheet: NSObject, NSTextFieldDelegate {
     var intervalFieldForTesting: NSTextField { intervalField }
     var stepperForTesting: NSStepper { stepper }
     var panelForTesting: NSPanel? { panel }
+#endif
 
     @objc private func cancelClicked() { finish(nil) }
 

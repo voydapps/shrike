@@ -39,7 +39,7 @@ import Foundation
 import ImageIO
 
 /// EXIF / TIFF orientation tag value (1…8).
-public enum ExifOrientation: UInt32, Sendable, CaseIterable, Codable {
+public enum ExifOrientation: UInt32, Sendable, CaseIterable {
     case up = 1
     case upMirrored = 2
     case down = 3
@@ -204,7 +204,7 @@ public enum ExifOrientation: UInt32, Sendable, CaseIterable, Codable {
 }
 
 /// A user-level orientation change on the displayed image.
-public enum OrientationOp: Sendable, Equatable, Hashable {
+public enum OrientationOp: Sendable, Equatable {
     /// Clockwise quarter turns; negative = counter-clockwise.
     case rotate(quarters: Int)
     case flipHorizontal

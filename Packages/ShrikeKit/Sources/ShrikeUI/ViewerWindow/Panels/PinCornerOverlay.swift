@@ -232,14 +232,9 @@ final class PinCornerOverlay: NSView {
 
     // MARK: - Test seams
 
+#if DEBUG
     internal var isPinnedForTesting: Bool { isPinned }
-    internal var appearanceForTesting: Appearance { shrikeAppearance }
-    internal var identifierSuffixForTesting: String { identifierSuffix }
     internal var symbolNameForTesting: String { isPinned ? "pin.fill" : "pin" }
     internal var glyphTintForTesting: NSColor? { imageView.contentTintColor }
-    internal var glyphPointSizeForTesting: CGFloat { 13 }
-    internal func simulateClickForTesting() {
-        setPinned(!isPinned)
-        delegate?.pinCornerOverlayDidToggle(self)
-    }
+#endif
 }

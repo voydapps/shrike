@@ -13,7 +13,7 @@ import Foundation
 import ShrikeCore
 
 /// One saved set of Batch window options.
-public struct BatchPreset: Sendable, Hashable, Codable {
+public struct BatchPreset: Sendable, Equatable, Codable {
     public var name: String
     public var convert: ConvertOptions?
     public var resize: ResizeOptions?
@@ -86,8 +86,10 @@ public actor BatchPresetStore {
         Self.builtIns + load()
     }
 
+#if DEBUG
     /// The user's presets only.
     public func savedPresets() -> [BatchPreset] { load() }
+#endif
 
     /// "Save Preset…": adds `preset`, or replaces the saved preset with the
     /// same name (case-insensitive).

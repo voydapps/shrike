@@ -65,16 +65,6 @@ public struct SignposterNamespace: Sendable {
         }
     }
 
-    /// Begin an interval with structured metadata — two key/value pairs.
-    /// Instruments shows these in the signpost's detail pane.
-    public func beginMetadata(
-        _ name: StaticString,
-        _ metadata: String
-    ) -> OSSignpostIntervalState {
-        let id = signposter.makeSignpostID()
-        return signposter.beginInterval(name, id: id, "\(metadata)")
-    }
-
     public func end(_ name: StaticString, _ state: OSSignpostIntervalState) {
         signposter.endInterval(name, state)
     }

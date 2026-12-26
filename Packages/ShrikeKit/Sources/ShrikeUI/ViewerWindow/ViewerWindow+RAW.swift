@@ -120,13 +120,13 @@ extension ViewerWindow {
 
     /// The sources of the list: every group's primary, with `index` showing
     /// `url` instead.
-    private func sources(replacing index: Int, with url: URL?) -> [any ImageSource] {
+    func sources(replacing index: Int, with url: URL?) -> [any ImageSource] {
         list.groups.enumerated().map { i, group in
             FileImageSource(url: i == index ? (url ?? group.primary) : group.primary)
         }
     }
 
-    private func swapShownSource(at index: Int, to url: URL, group: ImageGroup) {
+    func swapShownSource(at index: Int, to url: URL, group: ImageGroup) {
         // Edit and Rotate go off (or on) in this very turn, not when the pixels land.
         contentRoot.editBlockedByRAW = url != group.primary
         toolbar?.validateVisibleItems()

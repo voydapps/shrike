@@ -92,7 +92,7 @@ public enum GoToFolder {
         let names = subfolderNames(of: URL(fileURLWithPath: parentPath, isDirectory: true),
                                    showHidden: prefix.hasPrefix("."))
         let matches = names.filter { $0.range(of: prefix, options: [.caseInsensitive, .anchored]) != nil }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .coldSorted { $0.localizedStandardCompare($1) == .orderedAscending }
         guard let first = matches.first else { return nil }
         if matches.count == 1 { return parentText + first + "/" }
         let common = longestCommonPrefix(matches)
@@ -293,6 +293,7 @@ final class GoToFolderSheet: NSObject, NSTextFieldDelegate {
 
     // MARK: Test seams
 
+#if DEBUG
     var fieldForTesting: NSTextField { field }
     var goButtonForTesting: NSButton { goButton }
     var cancelButtonForTesting: NSButton { cancelButton }
@@ -305,4 +306,5 @@ final class GoToFolderSheet: NSObject, NSTextFieldDelegate {
     }
     func goForTesting() { go(nil) }
     func cancelForTesting() { cancel(nil) }
+#endif
 }

@@ -39,9 +39,6 @@ final class LazyOrientedPixels: @unchecked Sendable {
     private struct Registration: Sendable { weak var pixels: LazyOrientedPixels?; weak var image: CGImage? }
     private static let registry = OSAllocatedUnfairLock<[ImageResourceIdentity: Registration]>(initialState: [:])
 
-    /// Test seam: true once the pixels were decoded.
-    var isMaterialized: Bool { lock.withLock { bytes != nil } }
-
     private init(width: Int, height: Int, space: CGColorSpace,
                  decode: @escaping @Sendable () -> CGImage?) {
         self.width = width

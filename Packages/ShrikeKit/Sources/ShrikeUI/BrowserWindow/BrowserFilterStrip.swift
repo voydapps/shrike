@@ -30,9 +30,9 @@ extension BrowserFilter {
         if !excludedKinds.isEmpty {
             out.append(.init(key: .kinds, title: "Kinds: " + BrowserFilterKind.allCases.filter { !excludedKinds.contains($0) }.map(\.title).joined(separator: ", ")))
         }
-        if !formats.isEmpty { out.append(.init(key: .formats, title: "Formats: " + formats.map(\.rawValue).sorted().joined(separator: ", "))) }
+        if !formats.isEmpty { out.append(.init(key: .formats, title: "Formats: " + formats.map(\.rawValue).coldSorted().joined(separator: ", "))) }
         if modifiedFrom != nil || modifiedTo != nil { out.append(.init(key: .dates, title: "Date range")) }
-        if !tags.isEmpty { out.append(.init(key: .tags, title: "Tags: " + tags.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.joined(separator: ", "))) }
+        if !tags.isEmpty { out.append(.init(key: .tags, title: "Tags: " + tags.coldSorted { $0.localizedStandardCompare($1) == .orderedAscending }.joined(separator: ", "))) }
         return out
     }
     func removing(_ key: BrowserFilterCondition.Key) -> BrowserFilter {

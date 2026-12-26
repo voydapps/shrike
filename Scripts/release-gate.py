@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Fail-closed exact-commit release gate. This command NEVER publishes.
 
+    release-gate.py vX.Y.Z --test-run N   one of the three full test runs
+    release-gate.py vX.Y.Z --package      package, once all three runs passed here
+    release-gate.py vX.Y.Z                both, one after another
+
+The workflow runs the three test runs as separate jobs on the same commit and
+hands their logs and receipts to the package step.
+
 The CLI uses only the pinned Xcode. Tests inject a runner into Gate to exercise
 failure boundaries without building, signing or contacting GitHub.
 """
@@ -111,7 +118,8 @@ class Gate:
             raise RuntimeError('HEAD changed during release gate')
         assert_clean_release_inputs(self.run)
 
-    def execute(self):
+    def preflight(self):
+        """Everything that must hold before a test run and before packaging."""
         # Invalidate any previous success even when a new preflight fails.
         (self.work / 'gate.json').unlink(missing_ok=True)
         if not re.fullmatch(r'v\d+\.\d+\.\d+', self.tag):
@@ -138,19 +146,53 @@ class Gate:
                           (self.root / 'project.yml').read_text(), re.M)
         if not match or match[1] != version:
             raise RuntimeError('tag does not match MARKETING_VERSION')
+        # Names, addresses and time zones of everything already public.
         self.work.mkdir(parents=True, exist_ok=True)
-        receipt = self.work / 'gate.json'
-        receipt.unlink(missing_ok=True)  # a failed rerun cannot leave a green receipt
+        self.run(['python3', 'Scripts/check-identity.py'], self.work / 'identity.log')
         self.run(['node', 'Scripts/make-changelog-page.mjs', '--section', version],
                  self.work / 'changes.md')
-        runs = []
-        for attempt in range(1, 4):
-            self.assert_revision(sha)
-            log = self.work / f'swift-test-{attempt}.log'
-            self.run(['xcrun', 'swift', 'test', '--package-path', 'Packages/ShrikeKit',
-                      '--scratch-path', str(self.work / 'swiftpm')], log)
-            runs.append({'run': attempt, 'status': 'passed', 'log_sha256': digest(log)})
+        return {'sha': sha, 'version': version, 'xcode': xcode, 'swift': swift}
+
+    def test(self, number):
+        """One full test run. Its receipt exists only if it passed."""
+        record = self.work / f'test-{number}.json'
+        record.unlink(missing_ok=True)
+        sha = self.preflight()['sha']
+        log = self.work / f'swift-test-{number}.log'
+        self.run(['xcrun', 'swift', 'test', '--package-path', 'Packages/ShrikeKit',
+                  '--scratch-path', str(self.work / 'swiftpm')], log)
         self.assert_revision(sha)
+        record.write_text(json.dumps({'run': number, 'status': 'passed', 'commit': sha,
+                                       'tag': self.tag, 'log_sha256': digest(log)}) + '\n')
+
+    def passed_runs(self, sha):
+        runs = []
+        for number in (1, 2, 3):
+            try:
+                data = json.loads((self.work / f'test-{number}.json').read_text())
+                log_sha256 = digest(self.work / f'swift-test-{number}.log')
+            except (OSError, ValueError):
+                raise RuntimeError(f'test run {number}: no passing receipt and log')
+            expected = {'run': number, 'status': 'passed', 'commit': sha,
+                        'tag': self.tag, 'log_sha256': log_sha256}
+            if data != expected:
+                raise RuntimeError(f'test run {number}: receipt is not a pass of this commit, tag and log')
+            runs.append({key: data[key] for key in ('run', 'status', 'commit', 'log_sha256')})
+        return runs
+
+    def execute(self):
+        for number in (1, 2, 3):
+            (self.work / f'test-{number}.json').unlink(missing_ok=True)
+        for number in (1, 2, 3):
+            self.test(number)
+        return self.package()
+
+    def package(self):
+        checked = self.preflight()
+        sha, version = checked['sha'], checked['version']
+        xcode, swift = checked['xcode'], checked['swift']
+        runs = self.passed_runs(sha)
+        receipt = self.work / 'gate.json'
         # This script archives Release/universal, enforces the 20 MB stripped app
         # budget, signs ad-hoc, validates the signature and mounted DMG.
         self.env['SHRIKE_WORK_DIR'] = str(self.work / 'package')
@@ -183,9 +225,8 @@ class Gate:
         # The Release binary is otherwise never started (tests run in Debug).
         smoke = 'skipped (not requested; runs on the CI runner)'
         if self.smoke:
-            fixture = self.work / 'smoke-photo.jpg'
-            fixture.write_bytes((self.root / 'Packages/ShrikeKit/Tests/ShrikeEditTests/Fixtures/small.jpg').read_bytes())
-            self.run(['bash', 'Scripts/smoke-launch.sh', str(app), str(fixture)],
+            targets = self.run(['bash', 'Scripts/smoke-fixtures.sh', str(self.work / 'smoke')]).splitlines()
+            self.run(['bash', 'Scripts/smoke-launch.sh', str(app), *targets],
                      self.work / 'smoke-launch.log')
             smoke = 'passed'
         data = {'schema': 1, 'commit': sha, 'tag': self.tag, 'version': version,
@@ -203,6 +244,15 @@ class Gate:
 
 if __name__ == '__main__':
     try:
-        Gate(Path(__file__).resolve().parent.parent, sys.argv[1]).execute()
+        release = Gate(Path(__file__).resolve().parent.parent, sys.argv[1])
+        options = sys.argv[2:]
+        if not options:
+            release.execute()
+        elif options == ['--package']:
+            release.package()
+        elif len(options) == 2 and options[0] == '--test-run' and options[1] in ('1', '2', '3'):
+            release.test(int(options[1]))
+        else:
+            sys.exit('usage: release-gate.py vX.Y.Z [--test-run 1|2|3 | --package]')
     except (RuntimeError, subprocess.CalledProcessError, IndexError) as error:
         sys.exit(f'Release gate blocked: {error}')

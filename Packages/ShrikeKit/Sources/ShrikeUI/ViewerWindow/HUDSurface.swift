@@ -316,8 +316,10 @@ public class HUDSurfaceView: NSView {
         contentHost.autoresizingMask = [.width, .height]
     }
 
+#if DEBUG
     /// Test seam: the host is pinned to the surface.
     var contentHostPinnedForTesting: Bool { !hostPins.isEmpty }
+#endif
 
     private func buildFillLayerIfNeeded() {
         guard fillLayer == nil, let layer else { return }
@@ -527,6 +529,7 @@ public class HUDSurfaceView: NSView {
 
     // MARK: - Test seams
 
+#if DEBUG
     /// The glass view (`NSGlassEffectView` on macOS 26), once built.
     var glassViewForTesting: NSView? { glassView }
     /// True when the fill is the opaque one (caller flag or Reduce Transparency).
@@ -536,6 +539,7 @@ public class HUDSurfaceView: NSView {
     }
     /// The fill layer, once built.
     var fillLayerForTesting: CALayer? { fillLayer }
+#endif
 }
 
 /// The view that holds a HUD's content.
@@ -658,10 +662,12 @@ final class HUDButton: NSButton {
     /// row ends up a different size (30–38 pt).
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
+#if DEBUG
     /// The platter opacity as drawn (tests).
     var platterAlphaForTesting: CGFloat {
         platter.opacity == 0 ? 0 : (platter.backgroundColor?.alpha ?? 0)
     }
+#endif
 
     override func layout() {
         super.layout()
@@ -704,12 +710,14 @@ final class HUDButton: NSButton {
         updatePlatter()
     }
 
+#if DEBUG
     /// Test seam: hover / press without a pointer.
     func setPointerStateForTesting(hovered: Bool, pressed: Bool) {
         isHovered = hovered
         isPressed = pressed
         updatePlatter()
     }
+#endif
 
     private func updatePlatter() {
         let alpha: CGFloat = isPressed ? Self.pressedAlpha : (isHovered ? Self.hoverAlpha : 0)

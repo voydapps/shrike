@@ -46,11 +46,8 @@ Help ▸ Keyboard Shortcuts (`⌘/`).
 
 ## Speed
 
-Shrike prepares the next photos in the background. On a Mac with an M2 Pro
-chip, the median time from a key press to the next photo on screen was about
-33 ms when the photo was already prepared. Thumbnails: 80 or more per second
-for 12-megapixel JPEGs on 4 cores. These are Shrike's own measurements on one
-Mac; yours may differ.
+Shrike prepares the next photos in the background, so moving through a folder
+feels instant. Thumbnails are saved between launches.
 
 ## Install
 
@@ -100,17 +97,36 @@ no crash reporting and no automatic update check. Your photos are read from
 your disk and stay there.
 
 - To get a new version, download it from the Releases page.
-- Four actions you start yourself hand over to other apps: **Show in Maps**
-  opens Apple Maps at a photo's GPS position, **Open in External Editor**
-  starts the editor you chose, and **Help ▸ Shrike Website** and
-  **Help ▸ Report a Problem…** open your web browser. Shrike itself sends
-  nothing.
+- Other apps get your photos when you ask. Shrike itself sends nothing.
+  - **Show in Maps** opens Apple Maps with the photo's GPS position and file
+    name.
+  - **Open With** and **Open in External Editor** hand the photos to the app
+    you pick.
+  - **Share** hands the photos to the service you pick, such as AirDrop, Mail
+    or Messages.
+  - **Help ▸ Shrike Website** and **Help ▸ Report a Problem…** open your web
+    browser.
+  - Reveal in Finder, copy, drag and print hand the photos to Finder, the
+    clipboard, the app you drop them on, or your printer.
+  - One thing happens without asking: for a file Shrike cannot decode itself,
+    it asks macOS (Quick Look) to make the thumbnail.
 - Shrike keeps its thumbnails, ratings and edit backups in your Library
   folder, on your Mac only. When you rate or flag a photo, Shrike also writes
   that rating or flag as a small hidden note on the file (a macOS extended
   attribute), so it survives if you move the file in Finder. You can turn this
-  off in Settings. Shrike changes the content of a photo only when you save
-  an edit.
+  off in Settings.
+- Shrike writes to your photo files when you ask it to:
+  - **Save** and **Revert to Original** rewrite the photo.
+  - **Rotate** and **Flip** rewrite it at once, in the viewer, Browser, Compare
+    and Batch. Only the direction tag changes; the picture is not compressed
+    again. Shrike makes a backup first. RAW, GIF and WebP files are not written.
+  - **Batch** convert or resize can overwrite originals if you make their own
+    folder the output. It asks first.
+  - **Replace**, when a name is taken, overwrites or trashes the old file after
+    backing it up.
+  - **Rename**, **Move** and **Trash** change a file's name or place. Ratings,
+    flags and tags are notes on the file, not part of the picture.
+  - **Undo** and **Redo** of these change the files again.
 - If your photos are on a network drive, macOS may ask for permission to use
   the local network. That is only for reaching your own drive.
 

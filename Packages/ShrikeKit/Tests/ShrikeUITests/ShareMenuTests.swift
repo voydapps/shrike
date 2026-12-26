@@ -130,12 +130,14 @@ final class ShareMenuTests: XCTestCase {
         let row = try XCTUnwrap(share.parentItem)
         let parentMenu = try XCTUnwrap(row.menu)
 
-        share.menuNeedsUpdate(parentMenu)
+        // The right-click menu refreshes the row through its own delegate.
+        let owner = try XCTUnwrap(parentMenu.delegate)
+        owner.menuNeedsUpdate?(parentMenu)
         XCTAssertFalse(row.isEnabled, "nothing selected: disabled")
         XCTAssertNil(row.submenu)
 
         XCTAssertTrue(content.select(urls: [group.primary, other.url]))
-        share.menuNeedsUpdate(parentMenu)
+        owner.menuNeedsUpdate?(parentMenu)
         XCTAssertTrue(row.isEnabled)
         let sub = try XCTUnwrap(row.submenu)
         share.menuNeedsUpdate(sub)

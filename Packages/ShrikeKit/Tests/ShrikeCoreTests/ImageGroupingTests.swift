@@ -235,7 +235,7 @@ final class ImageGroupingTests: XCTestCase {
 
     /// 20,000 URLs (10,000 JPG+ORF pairs, mixed case, long paths).
     /// Budget: < 20 ms in release (`swift test -c release -Xswiftc
-    /// -enable-testing`). Debug builds get a looser bound because
+    /// -enable-testing -Xswiftc -DDEBUG`). Debug builds get a looser bound because
     /// unoptimised Swift is several times slower; the bound there only
     /// catches accidental O(n^2) regressions.
     func testPerformance20k() {

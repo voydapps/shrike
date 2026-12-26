@@ -428,7 +428,6 @@ enum SidebarCopy {
     static let newFolder = "New Folder…"
     static let setAsWorkspace = "Set as Workspace"
     static let clearWorkspace = "Clear Workspace"
-    static let workspaceHeader = "Workspace"
     static let workspaceValue = "Workspace"
     static func workspaceIs(_ name: String) -> String { "Workspace is now “\(name)”." }
     static let workspaceCleared = "Workspace cleared."

@@ -139,4 +139,36 @@ final class BrowserFilmstripInspectorTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(strip.contentView.bounds.origin.x, before, accuracy: 1, "select-all: the strip stays (reopened)")
     }
+
+    /// A new photo in the folder while everything is selected: the strip stays
+    /// where one is looking.
+    func testSelectAllKeepsTheStripWhenTheFolderIsListedAgain() async throws {
+        let count = 40
+        for i in 0..<count { try writeJPEG(String(format: "p%03d.jpg", i)) }
+        var services = ShrikeServices.makeDefault()
+        services.backupStore = nil
+        let browser = BrowserWindowController(services: services, initialFolder: dir), content = browser.contentController
+        defer { browser.close() }
+        let listed = await waitUntil { content.allItems.count == count }
+        XCTAssertTrue(listed)
+        browser.window?.setContentSize(NSSize(width: 1280, height: 700))
+        content.setMode(.filmstrip)
+        for _ in 0..<3 { browser.window?.contentView?.superview?.layoutSubtreeIfNeeded() }
+        _ = content.select(url: content.visibleItems[10].url)
+        content.selectAll()
+        let strip = content.gridScrollViewForTesting, x = content.collectionViewForTesting.layoutAttributesForItem(at: IndexPath(item: 12, section: 0))!.frame.minX
+        strip.contentView.setBoundsOrigin(NSPoint(x: x, y: 0))
+        strip.reflectScrolledClipView(strip.contentView)
+        browser.reloadCurrentFolder()
+        await browser.listingTask?.value
+        for _ in 0..<3 { browser.window?.contentView?.superview?.layoutSubtreeIfNeeded() }
+        try? await Task.sleep(for: .milliseconds(200))   // on purpose: a scroll that must not come
+        XCTAssertEqual(content.selectedItems.count, count)
+        XCTAssertEqual(strip.contentView.bounds.origin.x, x, accuracy: 1)
+        let inspector = browser.splitController.splitViewItems[2]
+        inspector.isCollapsed.toggle()
+        for _ in 0..<3 { browser.window?.contentView?.superview?.layoutSubtreeIfNeeded() }
+        try? await Task.sleep(for: .milliseconds(200))   // on purpose: the same
+        XCTAssertEqual(strip.contentView.bounds.origin.x, x, accuracy: 1, "another width after the listing")
+    }
 }

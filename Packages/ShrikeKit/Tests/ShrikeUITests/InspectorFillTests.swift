@@ -87,24 +87,33 @@ final class InspectorFillTests: XCTestCase {
         XCTAssertTrue(model.facts.capture.contains { $0.label == "Camera" })
     }
 
-    /// S4a: a photo change reads nothing on the main thread; the Size row
-    /// arrives with the header read.
+    /// S4a: a photo change reads nothing on the main thread: the old rows
+    /// stay in that turn, B's size arrives with the header read.
     func testPhotoChangeReadsTheFileSizeOffTheMainThread() async throws {
         Prefs.viewerInspectorVisibleWindowed = true
         let a = dir.appendingPathComponent("A.JPG"), b = dir.appendingPathComponent("B.JPG")
-        try jpegData().write(to: a)
-        try jpegData(camera: "Other").write(to: b)
+        let dataA = jpegData()
+        let dataB = jpegData(camera: "Other") + Data(count: 300_000)
+        try dataA.write(to: a)
+        try dataB.write(to: b)
+        let sizeA = FileSizeText.string(Int64(dataA.count)), sizeB = FileSizeText.string(Int64(dataB.count))
+        XCTAssertNotEqual(sizeA, sizeB)
         let window = await open([ImageGroup(primary: a), ImageGroup(primary: b)])
         defer { window.close() }
         let panel = window.contentRootForTesting.inspectorPanel
         let model = panel.viewModel
         let size: () -> String? = { model.facts.file.first { $0.label == "Size" }?.value }
-        _ = await waitUntil { model.url == a && size() != InspectorRows.emptyValue }
+        let loaded = await waitUntil { model.url == a && size() == sizeA }
+        XCTAssertTrue(loaded)
+        var published: [InspectorFacts] = []
+        let sink = model.$facts.sink { published.append($0) }
+        defer { sink.cancel() }
         panel.updateForURL(b)
         XCTAssertEqual(model.url, b)
-        XCTAssertEqual(size(), InspectorRows.emptyValue, "no disk call on the photo change itself")
-        let filled = await waitUntil { size() != InspectorRows.emptyValue }
+        XCTAssertEqual(size(), sizeA, "no disk call on the photo change itself")
+        let filled = await waitUntil { size() == sizeB }
         XCTAssertTrue(filled, "the size arrives off the main thread")
+        XCTAssertTrue(published.allSatisfy { $0.file.contains { $0.label == "Size" } }, "the Size row never leaves")
     }
 
     func testInspectorKeepsFollowingNavigationAfterAFullScreenRoundTrip() async throws {
@@ -164,18 +173,45 @@ final class InspectorFillTests: XCTestCase {
         XCTAssertTrue(back, "and back to the JPEG")
     }
 
-    /// On a photo change the Type row is filled in the same turn (from the
-    /// file name, no disk read); the rest waits for the read off the main thread.
-    func testTypeRowIsFilledInTheSameTurnAsAPhotoChange() async throws {
+    /// The rows change together when the read lands. While a read is slow,
+    /// the Type row is filled from the file name, never blank.
+    func testRowsChangeTogetherWhenTheReadLandsAfterAPhotoChange() async throws {
         let first = dir.appendingPathComponent("T1.JPG"), second = dir.appendingPathComponent("T2.png")
         try jpegData(width: 160, height: 120, camera: "Cam").write(to: first)
-        try jpegData(width: 160, height: 120, camera: "Cam").write(to: second)
+        let png = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(jpegData(width: 80, height: 60) as CFData, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        try (png as Data).write(to: second)
         let window = await open([ImageGroup(primary: first)])
         defer { window.close() }
         let panel = window.contentRootForTesting.inspectorPanel
         panel.headerReadsEnabled = true
+        await panel.waitForInfo()
+        let model = panel.viewModel
+        let row: (String) -> InspectorRow? = { label in model.facts.file.first { $0.label == label } }
+        let old = model.facts
+        XCTAssertEqual(row("Type")?.value, "JPEG image")
+
+        panel.staleLimit = .seconds(60)
         panel.updateForURL(second)
-        let type = panel.viewModel.facts.file.first { $0.label == "Type" }?.value
-        XCTAssertEqual(type, "PNG image", "no blank Type row while the read runs")
+        XCTAssertEqual(model.facts, old, "the old rows are all there until the read lands")
+        await panel.waitForInfo()
+        XCTAssertEqual(row("Type")?.value, "PNG image")
+        XCTAssertEqual(row("Dimensions")?.value, "80 × 60")
+
+        // A held read: after the limit the Type comes from the name.
+        let gate = ReadGate()
+        panel.readGateForTesting = { _ in await gate.wait() }
+        panel.staleLimit = .milliseconds(20)
+        panel.updateForURL(first)
+        let blanked = await waitUntil { row("Dimensions")?.hidden == true }
+        XCTAssertTrue(blanked)
+        XCTAssertEqual(row("Type")?.value, "JPEG image")
+        XCTAssertEqual(row("Type")?.hidden, false, "no blank Type row while the read runs")
+        await gate.open()
+        await panel.waitForInfo()
+        XCTAssertEqual(row("Dimensions")?.value, "160 × 120")
     }
 }

@@ -12,10 +12,7 @@
 //    new place; if it is gone, `open` throws `applicationNotFound` with
 //    the editor's name so the UI can say so.
 //  * Persistence: JSON under `ExternalEditorRegistry.defaultsKey`
-//    (`shrike.editors.registry`). On first use the legacy
-//    `shrike.editors.slots` list (`Prefs.externalEditors`, written by the
-//    current Preferences tab) is imported once; empty "Unused"
-//    placeholders are skipped.
+//    (`shrike.editors.registry`).
 //  * `ApplicationWorkspace` wraps the NSWorkspace calls so tests never
 //    launch an app.
 //  * Send RAW: an editor with `sendRAW` gets the RAW
@@ -30,7 +27,7 @@ import ShrikeCore
 
 // MARK: - Model
 
-public struct ExternalEditor: Sendable, Hashable, Identifiable, Codable {
+public struct ExternalEditor: Sendable, Equatable, Identifiable, Codable {
     public let id: UUID
     /// Name shown in menus ("Open in Photoshop").
     public var displayName: String
@@ -125,7 +122,7 @@ public struct ExternalEditor: Sendable, Hashable, Identifiable, Codable {
 }
 
 /// An app that can open a given file, offered when the user adds an editor.
-public struct ExternalEditorCandidate: Sendable, Hashable {
+public struct ExternalEditorCandidate: Sendable, Equatable {
     public let applicationURL: URL
     public let bundleIdentifier: String?
     public let displayName: String
@@ -221,9 +218,6 @@ public final class ExternalEditorRegistry {
     /// UserDefaults key for the registry. Needs adding to
     /// `Prefs.Key.allKeys` so "Reset all" clears it.
     public nonisolated static let defaultsKey = "shrike.editors.registry"
-    /// Legacy key written by the current Preferences tab
-    /// (`Prefs.externalEditors`). Imported once, never written.
-    public nonisolated static let legacyDefaultsKey = "shrike.editors.slots"
 
     /// Posted (object = registry) after every change to `editors`.
     public nonisolated static let didChangeNotification = Notification.Name("ShrikeExternalEditorRegistryDidChange")
@@ -267,19 +261,6 @@ public final class ExternalEditorRegistry {
         editors.append(editor)
         didChange()
         return editors.count - 1
-    }
-
-    /// Replaces the editor in `slot` (or appends when `slot == count`).
-    public func setEditor(_ editor: ExternalEditor, inSlot slot: Int) throws {
-        guard slot >= 0, slot < Self.maxEditors else { throw ExternalEditorError.emptySlot(slot) }
-        if slot < editors.count {
-            editors[slot] = editor
-        } else if slot == editors.count {
-            editors.append(editor)
-        } else {
-            throw ExternalEditorError.emptySlot(slot)
-        }
-        didChange()
     }
 
     public func remove(id: ExternalEditor.ID) {
@@ -331,7 +312,7 @@ public final class ExternalEditorRegistry {
                 isDefault: standardized == defaultApp
             ))
         }
-        return result.sorted {
+        return result.coldSorted {
             if $0.isDefault != $1.isDefault { return $0.isDefault }
             return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
         }
@@ -428,30 +409,9 @@ public final class ExternalEditorRegistry {
     }
 
     static func load(from defaults: UserDefaults) -> [ExternalEditor] {
-        if let data = defaults.data(forKey: defaultsKey) {
-            let decoded = (try? JSONDecoder().decode([ExternalEditor].self, from: data)) ?? []
-            return Array(decoded.prefix(maxEditors))
-        }
-        // One-time import of the legacy slot list.
-        guard let data = defaults.data(forKey: legacyDefaultsKey),
-              let slots = try? JSONDecoder().decode([ExternalEditorSlot].self, from: data)
-        else { return [] }
-        let imported = slots.compactMap(Self.editor(fromLegacy:)).prefix(maxEditors)
-        return Array(imported)
-    }
-
-    /// Legacy slots hold either a path to an `.app` or a bundle identifier.
-    static func editor(fromLegacy slot: ExternalEditorSlot) -> ExternalEditor? {
-        let value = slot.bundleIdentifierOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }   // "Unused" placeholder
-        if value.hasPrefix("/") {
-            let url = URL(fileURLWithPath: value, isDirectory: true)
-            return ExternalEditor(
-                id: slot.id, displayName: slot.name,
-                bundleIdentifier: Bundle(url: url)?.bundleIdentifier, applicationURL: url
-            )
-        }
-        return ExternalEditor(id: slot.id, displayName: slot.name, bundleIdentifier: value)
+        guard let data = defaults.data(forKey: defaultsKey) else { return [] }
+        let decoded = (try? JSONDecoder().decode([ExternalEditor].self, from: data)) ?? []
+        return Array(decoded.prefix(maxEditors))
     }
 
     // MARK: Helpers

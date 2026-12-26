@@ -45,9 +45,11 @@ Shrike @VERSION@ - how to install and open it
 IF MACOS SAYS "SHRIKE IS DAMAGED AND CAN'T BE OPENED"
 
    The download is broken or was changed. Move Shrike to the Trash,
-   download the DMG again, and compare its checksum with the one on
-   the website. In Terminal:
-       shasum -a 256 ~/Downloads/Shrike-@VERSION@.dmg
+   download it again, and compare its checksum with the SHA-256 written
+   on the release page:
+       https://github.com/voydapps/shrike/releases
+   In Terminal:
+       shasum -a 256 ~/Downloads/Shrike.dmg
 
 
 FOR ADVANCED USERS

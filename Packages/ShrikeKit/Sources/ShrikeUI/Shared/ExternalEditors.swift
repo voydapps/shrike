@@ -37,8 +37,10 @@ public enum ExternalEditors {
     }
     private static var registryOverride: ExternalEditorRegistry?
 
+#if DEBUG
     /// Test seam: back to the shared registry.
     static func resetRegistryForTesting() { registryOverride = nil }
+#endif
 
     /// Opens Settings ▸ External Editors. `AppCommands` sets it.
     public static var openSettingsTab: () -> Void = {}

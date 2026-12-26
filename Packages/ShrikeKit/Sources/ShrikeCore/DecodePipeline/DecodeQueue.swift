@@ -88,6 +88,10 @@ public struct DecodedImage: Sendable {
     /// `FileImageSource.lazyDisplayImage`; the texture carries the photo).
     public let imageIsLazy: Bool
     public let resourceLease: ImageResourceLease?
+    /// When reading the file began, and which content it had. The picture can be
+    /// shown much later (a neighbour decoded ahead), and the file can have moved
+    /// or changed by then.
+    public internal(set) var readAt = FileRead.now
 
     public init(
         sourceID: String,
@@ -209,7 +213,8 @@ public actor DecodeQueue {
 
     /// Header-only pixel dimensions keyed by `ImageSource.id`, used to
     /// clamp the requested size (`targetPixelSize(for:)`).
-    private var dimensionCache: [String: (width: Int, height: Int)] = [:]
+    /// `stamp`: the content it was measured for; nil: not from a file.
+    private var dimensionCache: [String: (width: Int, height: Int, stamp: FileContentStamp?)] = [:]
     private var dimensionLRU: [String] = []
     private var dimensionProbesInFlight: Set<String> = []
 
@@ -304,15 +309,6 @@ public actor DecodeQueue {
 
     // MARK: - Configuration
 
-    /// Install (or replace) the GPU preparer. Cached neighbours made
-    /// without it are dropped so they get re-prepared.
-    public func setPreparer(_ preparer: DisplayPreparer?) {
-        self.preparer = preparer
-        let keep = currentID
-        for id in cache.keys where id != keep { cache.removeValue(forKey: id) }
-        if !list.isEmpty { schedule(around: currentIndex) }
-    }
-
     /// Decode at the real backing size of the
     /// viewer's screen. Entries decoded for a smaller size stop counting
     /// as hits (`usableEntry`) and the window is re-decoded.
@@ -374,6 +370,8 @@ public actor DecodeQueue {
     /// Test seam: indices `prioritizeNeighbour` was asked for.
     private(set) var prioritizedForTesting: [Int] = []
 
+#if DEBUG
+    // Only tests step through the photos this way.
     public func advance() async throws -> (image: CGImage, index: Int) {
         guard !list.isEmpty else { throw DecodeQueueError.emptyList }
         let next = (currentIndex + 1) % list.count
@@ -391,6 +389,7 @@ public actor DecodeQueue {
     public func jumpTo(index: Int) async throws -> CGImage {
         try await jumpToEntry(index: index).image
     }
+#endif
 
     /// Move the window to `index` and return its decoded image. A cached
     /// image returns at once, without yielding.
@@ -592,13 +591,15 @@ public actor DecodeQueue {
             let reservation = try await resources.reserve(bytes: estimate, owner: owner, category: .decodeWork,
                                                           priority: .visible, policy: .requiredImage)
             guard let file = source as? FileImageSource else {
+                let begun = FileRead.now
                 let img = try await source.loadCGImage(maxPixelSize: nil)
                 return withExtendedLifetime(reservation) {
-                    DecodedImage(sourceID: id, image: img, prepared: preparer?.prepare(img, nil))
+                    DecodedImage(sourceID: id, image: img, prepared: preparer?.prepare(img, nil)).read(at: begun)
                         .retaining(in: resources, owner: owner, category: .fullResolution)
                 }
             }
             return try await DecodeLane.fullResolution.runInterruptible { isCancelled in
+                let begun = FileRead(file.url)   // here: it may have waited for the lane
                 defer { withExtendedLifetime(reservation) {} }
                 // Upright + texture: the texture builder decodes the lazy
                 // image itself, once (fastest, see
@@ -609,7 +610,7 @@ public actor DecodeQueue {
                     if let prepared = preparer.prepare(source, nil) {
                         let twin = file.uprightFullResolutionImage(cacheDecoded: true) ?? source
                         return DecodedImage(sourceID: id, image: twin, prepared: prepared,
-                                            requestedLongEdge: nil, imageIsLazy: true)
+                                            requestedLongEdge: nil, imageIsLazy: true).read(at: begun)
                             .retaining(in: resources, owner: owner, category: .fullResolution)
                     }
                 }
@@ -617,7 +618,7 @@ public actor DecodeQueue {
                 let img = try file.decodeFullResolution(isCancelled: isCancelled)
                 if isCancelled() { throw CancellationError() }
                 return DecodedImage(sourceID: id, image: img, prepared: preparer?.prepare(img, nil),
-                                    requestedLongEdge: nil).retaining(in: resources, owner: owner, category: .fullResolution)
+                                    requestedLongEdge: nil).read(at: begun).retaining(in: resources, owner: owner, category: .fullResolution)
             }
         }
         fullResTask = task
@@ -649,35 +650,22 @@ public actor DecodeQueue {
     /// and by `purge`).
     private var fullResTask: Task<DecodedImage, any Error>?
 
-    /// Older form of `loadFullResolution`: the decoded, oriented image
-    /// only (no texture).
-    public func loadFullRes(at index: Int) async throws -> CGImage {
-        guard list.indices.contains(index) else { throw DecodeQueueError.outOfRange }
-        let source = list[index]
-        guard let file = source as? FileImageSource else {
-            do { return try await source.loadCGImage(maxPixelSize: nil) } catch {
-                throw DecodeQueueError.decodeFailed
-            }
-        }
-        do {
-            return try await DecodeLane.fullResolution.runInterruptible { isCancelled in
-                try file.decodeFullResolution(isCancelled: isCancelled)
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw DecodeQueueError.decodeFailed
-        }
-    }
-
     // MARK: - Test seams
 
+#if DEBUG
     func cachedIDs() -> Set<String> { Set(cache.keys) }
+#endif
     /// Every index a decode was started for, in order.
     private(set) var spawnedForTesting: [Int] = []
+#if DEBUG
     func spawnedIndicesForTesting() -> [Int] { spawnedForTesting }
+#endif
+#if DEBUG
     func inFlightIDs() -> Set<String> { Set(inFlight.keys) }
+#endif
+#if DEBUG
     func wantedIDs() -> Set<String> { wanted }
+#endif
 
     #if DEBUG
     /// Failure-only ownership/lifetime diagnostics for integration tests.
@@ -818,6 +806,12 @@ public actor DecodeQueue {
         let id = source.id
         nextToken &+= 1
         let token = nextToken
+        if let file = source as? FileImageSource {
+            let stamp = FileContentStamp.read(file.url)
+            decodeStamps[id] = stamp
+            // Measured for the photo that had the name before: a larger one would stay small.
+            if let measured = dimensionCache[id]?.stamp, measured != stamp { dimensionCache.removeValue(forKey: id) }
+        }
         let target = targetPixelSize(for: index)
         let preparer = self.preparer
         let lane = self.lane
@@ -852,7 +846,7 @@ public actor DecodeQueue {
                         sourceID: id, image: early.image, prepared: early.prepared,
                         requestedLongEdge: early.requestedLongEdge, imageIsLazy: early.imageIsLazy,
                         resourceLease: early.resourceLease
-                    ).retaining(in: resources, owner: owner, category: .displayCache)
+                    ).read(at: early.readAt).retaining(in: resources, owner: owner, category: .displayCache)
                 }
             }
             try Task.checkCancellation()
@@ -878,20 +872,22 @@ public actor DecodeQueue {
             if let file = source as? FileImageSource, let target {
                 made = try await lane.run { () throws -> DecodedImage in
                     defer { withExtendedLifetime(reservation) {} }
-                    return try DecodeQueue.makeEntry(file: file, id: id, target: target, preparer: preparer)
+                    let begun = FileRead(file.url)   // here: it may have waited for the lane
+                    return try DecodeQueue.makeEntry(file: file, id: id, target: target, preparer: preparer).read(at: begun)
                         .retaining(in: resources, owner: owner, category: .displayCache)
                 }
             } else {
+                let begun = FileRead((source as? FileImageSource)?.url)
                 let img = try await source.loadCGImage(maxPixelSize: target)
                 if let preparer {
                     made = try await lane.run { () -> DecodedImage in
                         DecodedImage(
                             sourceID: id, image: img, prepared: preparer.prepare(img, target),
                             requestedLongEdge: target
-                        )
+                        ).read(at: begun)
                     }
                 } else {
-                    made = DecodedImage(sourceID: id, image: img, requestedLongEdge: target)
+                    made = DecodedImage(sourceID: id, image: img, requestedLongEdge: target).read(at: begun)
                 }
             }
             if !Task.isCancelled, let format {
@@ -900,7 +896,6 @@ public actor DecodeQueue {
             return made.resourceLease == nil ? made.retaining(in: resources, owner: owner, category: .displayCache) : made
         }
         inFlight[id] = Pending(token: token, task: task)
-        if let file = source as? FileImageSource { decodeStamps[id] = FileContentStamp.read(file.url) }
 
         Task { [weak self] in
             let entry = try? await task.value
@@ -931,6 +926,7 @@ public actor DecodeQueue {
         spawnDecode(index: index)
     }
 
+#if DEBUG
     /// Test seam: starts the far decode of `index` and, in the same actor
     /// turn (so its completion cannot have arrived), runs the retry the budget
     /// would send for it. Returns how many decodes were started.
@@ -946,6 +942,7 @@ public actor DecodeQueue {
 
     /// Test seam: the running decode task for `id`, to await as a barrier.
     func inFlightTaskForTesting(id: String) -> Task<DecodedImage, any Error>? { inFlight[id]?.task }
+#endif
 
     /// Decode `file` for a display of `target` pixels and build its
     /// texture. Blocks: run it on a `DecodeLane`.
@@ -1018,6 +1015,8 @@ public actor DecodeQueue {
         inFlight.removeValue(forKey: id)
         guard wanted.contains(id) else { return }
         cache[id] = entry
+        // The stamp of these very pixels: the one from before can be of another content.
+        if let stamp = entry.readAt.stamp { decodeStamps[id] = stamp }
         reportBytes()
         MemoryRelief.schedule()
         // A decode that started before the target shrank lands oversize
@@ -1071,16 +1070,22 @@ public actor DecodeQueue {
         return unclamped
     }
 
+#if DEBUG
     /// Seeds the dimension cache synchronously. Test seam — production
     /// code only populates via the header-probe path in
     /// `spawnDimensionProbe`.
     func seedDimensionCache(id: String, width: Int, height: Int) {
         installDimensions(id: id, width: width, height: height)
     }
+#endif
 
+#if DEBUG
     /// Exposed for tests that need to observe whether an entry landed.
     func dimensionCacheCount() -> Int { dimensionCache.count }
+#endif
+#if DEBUG
     func dimensionCacheContains(id: String) -> Bool { dimensionCache[id] != nil }
+#endif
 
     /// Fire-and-forget header probe. Idempotent per source id — if a
     /// probe is already in flight for this id, we skip. The probe
@@ -1094,6 +1099,7 @@ public actor DecodeQueue {
 
         Task { [weak self] in
             // Probe off-actor — `loadProperties` does file I/O.
+            let stamp = (source as? FileImageSource).flatMap { FileContentStamp.read($0.url) }
             let dims: (width: Int, height: Int)? = await {
                 do {
                     let props = try await source.loadProperties()
@@ -1114,27 +1120,28 @@ public actor DecodeQueue {
                 }
             }()
 
-            await self?.completeDimensionProbe(key: key, dims: dims)
+            await self?.completeDimensionProbe(key: key, dims: dims, stamp: stamp)
         }
     }
 
     private func completeDimensionProbe(
         key: String,
-        dims: (width: Int, height: Int)?
+        dims: (width: Int, height: Int)?,
+        stamp: FileContentStamp?
     ) {
         dimensionProbesInFlight.remove(key)
         if let dims, dims.width > 0, dims.height > 0 {
-            installDimensions(id: key, width: dims.width, height: dims.height)
+            installDimensions(id: key, width: dims.width, height: dims.height, stamp: stamp)
         }
     }
 
-    private func installDimensions(id: String, width: Int, height: Int) {
+    private func installDimensions(id: String, width: Int, height: Int, stamp: FileContentStamp? = nil) {
         if dimensionCache[id] == nil {
             dimensionLRU.append(id)
         } else {
             touchLRU(key: id)
         }
-        dimensionCache[id] = (width, height)
+        dimensionCache[id] = (width, height, stamp)
         evictDimensionLRUIfNeeded()
     }
 

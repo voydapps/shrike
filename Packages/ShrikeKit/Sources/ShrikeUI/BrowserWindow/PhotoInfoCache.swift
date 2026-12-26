@@ -22,7 +22,8 @@ final class PhotoInfoCache {
     /// About one screen of recent clicks.
     static let defaultCapacity = 64
 
-    enum Lookup: Equatable {
+    /// `indirect`: `PhotoInfo` has over twenty fields; copying them in line is a lot of code.
+    indirect enum Lookup: Equatable {
         /// Read before: the info (nil = the file has no readable header).
         case hit(PhotoInfo?)
         case miss

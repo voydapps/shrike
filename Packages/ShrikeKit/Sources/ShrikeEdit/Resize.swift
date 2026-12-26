@@ -141,9 +141,11 @@ final class ResizeContextStore: Sendable {
         relieveAllocator()
     }
 
+#if DEBUG
     func stateForTesting() -> (batchScopes: Int, renderUsers: Int, hasContext: Bool) {
         state.withLock { ($0.batchScopes, $0.renderUsers, $0.context != nil) }
     }
+#endif
 }
 
 public struct ResizeTool: Sendable {
@@ -197,22 +199,20 @@ public struct ResizeTool: Sendable {
         let scale = CGFloat(height) / CGFloat(image.height)
         let aspect = (CGFloat(toWidth) / CGFloat(image.width)) / scale
 
-        filter.setValue(ci, forKey: kCIInputImageKey)
+        // The filter reads past the edge of the photo. Without the clamp it finds
+        // nothing there and leaves the outer pixels partly see-through.
+        filter.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(scale, forKey: kCIInputScaleKey)
         filter.setValue(aspect, forKey: kCIInputAspectRatioKey)
 
         guard let outCI = filter.outputImage else { return nil }
-        // The output extent may not be origin-(0,0); compute a target
-        // rect of exactly toWidth × height starting at the extent origin.
-        let extent = CGRect(
-            x: outCI.extent.origin.x,
-            y: outCI.extent.origin.y,
-            width: CGFloat(toWidth),
-            height: CGFloat(height)
-        )
+        // The clamped image has no edge: cut exactly the asked size.
+        let extent = CGRect(x: 0, y: 0, width: toWidth, height: height)
         let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        // A photo without transparency stays without it.
+        let opaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
         return contexts.render { context in
-            context.createCGImage(outCI, from: extent, format: .RGBA8, colorSpace: colorSpace)
+            context.createCGImage(outCI, from: extent, format: opaque ? .RGBX8 : .RGBA8, colorSpace: colorSpace)
         }
     }
 

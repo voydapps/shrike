@@ -40,10 +40,7 @@ final class PrefsEditKeysTests: XCTestCase {
             "shrike.edit.heicQualityDefault",
             "shrike.edit.preserveEXIFOnSave",
             "shrike.edit.stripGPSOnSave",
-            "shrike.edit.rotateUseLosslessForJPEG",
             "shrike.edit.autoCropOnFreeRotate",
-            "shrike.edit.colorAdjustPreviewFullResAlways",
-            "shrike.edit.trashDirOverride",
         ]
         let registered = Set(Prefs.Key.allKeys)
         for key in expected {

@@ -185,6 +185,7 @@ public final class WindowCoordinator {
                                         isHidden: batch.isHiddenWhileRunning)
         }
         work.transfers = FileTransferCoordinator.runningWork
+        work.contactSheets = BrowserWindowController.contactSheetsRunning.count
         work.shortWork = Self.hasShortWork(snapshot)
         // Text only: a running Batch registers its own writes as `.save`, so the
         // raw count said "still saving 6 photos" while only the Batch ran.
@@ -213,6 +214,8 @@ public final class WindowCoordinator {
         let batch = BatchWindowController.current
         if batch?.model.phase == .running { batch?.model.stop() }
         FileTransferCoordinator.stopAllRunning()
+        // A stopped contact sheet removes its half file; it ends within a page.
+        for export in BrowserWindowController.contactSheetsRunning.values { export.cancel() }
         return await waitForWorkForQuit()
     }
 
@@ -587,7 +590,7 @@ public final class WindowCoordinator {
         let folders = Set(images.map { $0.deletingLastPathComponent().standardizedFileURL.path })
         var ordered = images
         if folders.count > 1 {
-            ordered.sort { a, b in
+            ordered = ordered.coldSorted { a, b in
                 let fa = a.deletingLastPathComponent().path, fb = b.deletingLastPathComponent().path
                 if fa != fb { return fa.localizedStandardCompare(fb) == .orderedAscending }
                 return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
@@ -597,7 +600,7 @@ public final class WindowCoordinator {
         // Keep the requested order: position of each group's first given URL.
         let rank = Dictionary(ordered.enumerated().map { ($1.standardizedFileURL.path, $0) },
                               uniquingKeysWith: { a, _ in a })
-        let sorted = grouped.sorted { a, b in
+        let sorted = grouped.coldSorted { a, b in
             let ra = a.allURLs.compactMap { rank[$0.standardizedFileURL.path] }.min() ?? Int.max
             let rb = b.allURLs.compactMap { rank[$0.standardizedFileURL.path] }.min() ?? Int.max
             return ra < rb

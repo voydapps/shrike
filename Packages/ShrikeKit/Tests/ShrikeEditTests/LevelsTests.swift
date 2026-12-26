@@ -61,9 +61,6 @@ final class LevelsTests: XCTestCase {
         let out = pixels(LevelsTool.apply(p, to: ramp()))
         XCTAssertEqual(out[255 * 4], 255)
         XCTAssertEqual(out[255 * 4 + 1], 128)
-        let tex = p.lutTextureBytes()
-        XCTAssertEqual(tex.count, 1024)
-        XCTAssertEqual(Array(tex[1020..<1024]), [255, 128, 128, 255])
     }
 
     func testGammaBrightensMidtones() {

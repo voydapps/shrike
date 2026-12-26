@@ -19,6 +19,8 @@ public struct InspectorRow: Equatable, Sendable, Identifiable {
     public let label: String
     public let value: String
     public var tooltip: String?
+    /// The value is another photo's: it keeps its room, unseen and unspoken.
+    var hidden = false
     public var id: String { label }
     public init(_ label: String, _ value: String, tooltip: String? = nil) {
         self.label = label
@@ -274,6 +276,7 @@ struct InspectorRowView: View {
     let value: String
     var tooltip: String?
     var compact = false
+    var hidden = false
     var isSelectable = true
     @Environment(\.inspectorCompact) private var envCompact
 
@@ -294,6 +297,8 @@ struct InspectorRowView: View {
                 .multilineTextAlignment(.trailing)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .help(tooltip ?? (shown == value ? "" : value))
+                .opacity(hidden ? 0 : 1)
+                .accessibilityHidden(hidden)
         }
     }
 }
@@ -305,11 +310,6 @@ extension EnvironmentValues {
         get { self[InspectorCompactKey.self] }
         set { self[InspectorCompactKey.self] = newValue }
     }
-}
-
-private struct InspectorWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 400
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// Reports the panel width to `content` as "compact or not".
@@ -408,4 +408,76 @@ struct InspectorFlagToggle: View {
             .toggleStyle(.checkbox)
             .font(.system(size: InspectorStyle.smallFontSize))
     }
+}
+
+/// The tags of both info panels: one chip per line, so a long name or many
+/// tags never squeeze each other. ⓧ removes a tag; "+" opens the Tags popover.
+struct InspectorTagChips: View {
+    struct Chip: Identifiable {
+        let name: String
+        let label: String
+        /// Every selected photo has the tag.
+        let emphasized: Bool
+        var id: String { name }
+    }
+
+    let chips: [Chip]
+    let showsAdd: Bool
+    let onRemove: (String) -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            ForEach(chips) { chip in
+                HStack(spacing: 4) {
+                    Text(chip.label)
+                        .font(.system(size: InspectorStyle.smallFontSize))
+                    Button { onRemove(chip.name) } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: InspectorStyle.smallFontSize))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove “\(chip.label)”")
+                    .accessibilityLabel("Remove tag \(chip.label)")
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 5)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(chip.emphasized ? Color.accentColor.opacity(0.25)
+                                              : Color.secondary.opacity(0.15))
+                )
+                .foregroundStyle(chip.emphasized ? .primary : .secondary)
+            }
+            if showsAdd {
+                Button(action: onAdd) {
+                    Image(systemName: "plus")
+                        .font(.system(size: InspectorStyle.smallFontSize, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.secondary.opacity(0.15))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Add a tag")
+                .accessibilityLabel("Add tag")
+            }
+        }
+    }
+}
+
+/// Hands the AppKit view behind a row to its owner, so a popover can
+/// anchor on it.
+struct InspectorAnchorReporter: NSViewRepresentable {
+    let report: (NSView) -> Void
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        report(view)
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }

@@ -1481,7 +1481,7 @@ final class EditTransitionTests: XCTestCase {
             (other, SaveCopy.changedOnDiskTitle(urls[0].lastPathComponent)),
         ]
         for (written, expected) in cases {
-            viewer.unclosedInPlaceWrite = UnclosedInPlaceWrite(recipe: c.recipe, url: urls[0], written: written)
+            viewer.unclosedInPlaceWrite = UnclosedInPlaceWrite(recipe: c.recipe, written: written)
             var alerts = 0
             viewer.alertResponderForTesting = { _ in alerts += 1; return 1 }
             let saved = await viewer.saveEditedFile(asPanel: false)
@@ -1674,23 +1674,31 @@ final class EditTransitionTests: XCTestCase {
         try await assertOriginalInBackup(urls[0], original)
     }
 
-    /// D: the export reports no backup record (the file was gone when it wrote, so
-    /// nothing was replaced): plain toast, no Undo button, no undo entry.
-    func testInPlaceSaveWithoutABackupRecordShowsThePlainToastAndNoUndo() async throws {
+    /// The photo is deleted while the save is at work (after the new picture is
+    /// encoded). Nothing is written back to its path: the viewer says the photo is
+    /// gone, the edits stay open and nothing goes onto the undo stack.
+    func testInPlaceSaveOfAPhotoDeletedDuringTheExportSaysItIsGoneAndWritesNothing() async throws {
         let (viewer, urls) = try await editingViewer(); defer { viewer.close() }
         let c = viewer.contentRootForTesting.editModeController
         c.selectTool(.resize); try width("200", c)
         let undoName = viewer.undoManagerForTesting.undoActionName
+        let couldUndo = viewer.undoManagerForTesting.canUndo
         let target = urls[0]
+        var asked: [String] = []
+        viewer.alertResponderForTesting = { message in asked.append(message); return 0 }
+        viewer.savePanelResponderForTesting = { _, _ in asked.append("Save panel"); return nil }
         viewer.exportCheckpointForTesting = { point in
             if point == .encoded { try FileManager.default.removeItem(at: target) }
         }
         let saved = await viewer.saveEditedFile(asPanel: false)
-        XCTAssertTrue(saved)
-        XCTAssertFalse(c.isActive)
-        XCTAssertEqual(viewer.contentRootForTesting.toastHost.content, ToastContent(SaveCopy.saved(target.lastPathComponent)))
-        XCTAssertEqual(viewer.undoManagerForTesting.undoActionName, undoName)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertFalse(saved)
+        XCTAssertTrue(c.isActive, "the edits stay open")
+        let gone = SaveCopy.photoGone(target.lastPathComponent, from: target.deletingLastPathComponent().lastPathComponent)
+        XCTAssertEqual(viewer.contentRootForTesting.toastHost.content, ToastContent(gone, kind: .error))
+        XCTAssertEqual(asked, [], "no alert and no Save panel")
+        XCTAssertEqual(viewer.undoManagerForTesting.undoActionName, undoName, "no undo entry")
+        XCTAssertEqual(viewer.undoManagerForTesting.canUndo, couldUndo, "no undo entry")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path), "the photo is not written again")
     }
 
     /// A save that FAILS after the window moved on (the list being rebuilt) still

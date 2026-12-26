@@ -98,8 +98,6 @@ enum LevelsHandleKind: Int, CaseIterable, Sendable {
         }
     }
 
-    var isInput: Bool { self == .inBlack || self == .gamma || self == .inWhite }
-
     /// One arrow-key step; ⇧ gives the big step.
     func step(big: Bool) -> Double {
         if self == .gamma { return big ? 0.10 : 0.01 }
@@ -869,6 +867,7 @@ final class LevelsPanel: NSView, NSTextFieldDelegate {
 
     // MARK: Test seams
 
+#if DEBUG
     func _handle(_ kind: LevelsHandleKind) -> LevelsHandleView? {
         (inputTrack.handles + outputTrack.handles).first { $0.kind == kind }
     }
@@ -879,7 +878,6 @@ final class LevelsPanel: NSView, NSTextFieldDelegate {
     var _statusLabel: NSTextField { statusLabel }
     var _channelPopup: NSPopUpButton { channelPopup }
     var _histogramView: HistogramPlotView { histogramView }
-    var _inputTrack: LevelsTrackView { inputTrack }
 
     /// A drag of `kind` through `values` (handle values), then mouse up.
     func _drag(_ kind: LevelsHandleKind, through values: [Double]) {
@@ -888,4 +886,5 @@ final class LevelsPanel: NSView, NSTextFieldDelegate {
         }
         onEditEnded?(params)
     }
+#endif
 }

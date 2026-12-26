@@ -6,9 +6,9 @@ Shrike ships two ways, with no App Store and no Apple notarization:
 2. **A downloadable DMG** for the website: `make-package.sh`.
 
 Both sign with the **Apple Development** certificate (hardened runtime +
-secure timestamp). If that certificate is not in the keychain, they fall
-back to **ad-hoc** signing and print a warning, so they also work on
-another Mac. The install steps for people are in the main `README.md` and in
+secure timestamp) when it is in the keychain, else **ad-hoc** with a warning,
+so they also work on another Mac. The **public** DMG is always made with
+`--adhoc`, because a certificate puts the developer's name into the signature. The install steps for people are in the main `README.md` and in
 the text file inside the DMG (`Scripts/dmg/How to open Shrike.txt`).
 
 Requirements: macOS 14+, Xcode 26 (Swift 6), `brew install xcodegen` (CI pins 2.45.4, see `Scripts/install-xcodegen.sh`).
@@ -27,7 +27,7 @@ What it does:
 
 1. `xcodegen generate`, then `xcodebuild archive` of the **working tree**
    (uncommitted changes included): Release, arm64 + x86_64, stripped
-   (~8 MB instead of ~16 MB). Build number = `git rev-list --count HEAD`.
+   (a plain `xcodebuild build` keeps the symbols and is much bigger). Build number = `git rev-list --count HEAD`.
    Xcode does not sign; the script signs once, explicitly (next step).
 2. `codesign --options runtime --timestamp --entitlements
    App/Resources/Shrike.entitlements` (so no `get-task-allow`).
@@ -92,27 +92,57 @@ an explicitly dispatched existing unreleased tag. The tag must match
 immutable: publication stops instead of replacing or adding their assets.
 Use a new version after an incomplete public release.
 
-The `macos-26` runner requires **Xcode 26.4.1** at
+The `macos-26` runners require **Xcode 26.4.1** at
 `/Applications/Xcode_26.4.1.app/Contents/Developer`; there is no toolchain
-fallback. It checks the release gate's failure boundaries, then
-`Scripts/release-gate.py` runs **three full SwiftPM suites on the exact tag
-commit**. Tracked inputs must be clean, untracked build/test inputs must be
-committed, and the revision is checked between phases. Packaging proceeds
-only after all three runs pass.
+fallback. The jobs are:
+
+1. `tests`: three jobs side by side, each one full SwiftPM run on the exact tag
+   commit (`Scripts/release-gate.py <tag> --test-run N`). Each passing run
+   hands on its log and a receipt that names the commit.
+2. `gate`: runs only when all three passed. `release-gate.py <tag> --package`
+   refuses unless the three receipts name this commit and tag and match their
+   logs, then packages and smoke-launches.
+3. `publish`: creates the release.
+4. `attest`: records a build provenance attestation for `Shrike.dmg`. Check a
+   download with `gh attestation verify Shrike.dmg --repo voydapps/shrike`.
+
+Tracked inputs must be clean, untracked build/test inputs must be committed,
+and `Scripts/check-identity.py` must pass. The three runs are on separate fresh
+runners: they show failures of a first run more often than failures that only
+appear on a second run on the same machine.
 
 The gate uses `Scripts/make-package.sh --adhoc <version>` to archive the
 exact commit, produce an optimized universal app for Apple silicon and
 Intel, enforce the **20,000,000-byte** signed-app limit, and verify the
 hardened ad-hoc signature and mounted disk image. The public app is **not
 notarized**. Ad-hoc signing keeps the developer's real name out of the
-signature. Binary checks also reject absolute builder paths.
+signature. Binary checks also reject absolute builder paths. The smoke launch
+opens a JPEG, a HEIC and a folder (there is no RAW sample with a clear
+licence).
 
 `Scripts/publish-release.py` verifies the source/tag, three suite logs,
 archive evidence, artifact checksum and provenance before creating a new
-GitHub Release as `github-actions[bot]`. Authenticated preflight requires
-push access so it can also reject existing drafts. Creation uploads assets
-and publishes through separate requests; an incomplete release is not
-resumed or overwritten.
+GitHub Release as `github-actions[bot]`. It reads every release page with the
+job's token so that it can also reject existing drafts; the repository's
+`permissions` field is not consulted. Creation uploads assets and publishes
+through separate requests; an incomplete release is not resumed or
+overwritten.
+
+The release does not deploy the website. Once the release exists, update the
+site text, push, wait for CI, then start the `Pages` workflow on `main`.
+
+## Before every push to the public repository
+
+In the clone that is about to be pushed (commits and annotated tags made):
+
+```sh
+python3 Scripts/check-identity.py
+```
+
+It fails when any commit or tag is not by `voyd <noreply@voydapps.github.io>`,
+has a Co-Authored-By line, or (after the history published before this rule)
+is not in UTC. Make commits and tags with `TZ=UTC`. CI runs the same check on
+every push to `main`.
 
 Every release has three assets:
 
@@ -124,8 +154,11 @@ Every release has three assets:
 The permanent download link is
 `https://github.com/voydapps/shrike/releases/latest/download/Shrike.dmg`.
 Workflow evidence is retained separately as `release-gate-evidence`.
-Universal compilation does not verify runtime behavior on macOS 14 or
-Intel; native runtime checks and performance acceptance are separate gates.
+CI (`ci.yml`) also builds this DMG on every push to `main`, which fails over
+the size limit, and starts it on `macos-15` (Apple silicon) and
+`macos-15-intel`. macOS 14 has no hosted runner any more, so nothing checks it
+automatically. A runner without Metal can only show that the app starts.
+Performance acceptance is a separate step.
 
 ## Shared code
 
@@ -146,7 +179,9 @@ the two after the build.
 | `generate-test-fixtures.swift` | Writes the small image fixtures for `ShrikeCoreTests`. |
 | `make-icon.sh` | Builds the AppIcon PNGs from `Resources/Icon/shrike-icon*.svg`. |
 | `make-screenshots.sh` | Makes the website WebP pictures (`site/screenshots/<name>.webp`, `full/<name>.webp`) from your local sources in the git-ignored `site/screenshots/src/<name>.png`. Then update `site/screenshots/README.md` and run `bash Scripts/check-site.sh`. |
-| `smoke-launch.sh` | Release smoke test (CI; local only with `SHRIKE_ALLOW_LOCAL_SMOKE=1`): alive 10 s, no crash report, a window on screen, `firstImageFrame` signpost. |
+| `smoke-launch.sh` | Release smoke test (CI; local only with `SHRIKE_ALLOW_LOCAL_SMOKE=1`). Per target: alive 10 s, no crash report, a window on screen; for a photo the `firstImageFrame` signpost, for a folder a finished `folderHydrate` and a `thumbnail` request that ended (not proof it succeeded). |
+| `smoke-fixtures.sh` | Makes the smoke-launch targets (JPEG, HEIC, folder) from the test fixtures. |
+| `check-identity.py` | Public commits and tags: identity, no Co-Authored-By, UTC. Test: `python3 Scripts/tests/test-check-identity.py`. |
 | `measure-launch.sh` | Cold launch -> first photo frame (`firstImageFrame` signpost), wall-clock from `open`: `Scripts/measure-launch.sh [--warmup N] <photo> <runs> <Shrike.app>...`; several apps alternate runs (A, B, A, B) and get min / median / max each. Scratch Release builds only: refuses a locked screen, an installed app, or a Shrike already running; stops the app with SIGTERM; never sends keys or clicks. |
 | `lib/quit-shrike.sh` | Asks a running Shrike to quit (never kills it unless forced); used by `install-local.sh` and `smoke-launch.sh`. Test: `python3 Scripts/tests/test-quit-shrike.py`. |
 | `swift-test-guarded.py` | Runs `swift test` for `Packages/ShrikeKit` and stops it if it hangs (no output for 120 s, or 25 min in all): samples xctest, kills the run, exits 124. Refuses to start on a locked screen (exit 3). Usage: `Scripts/swift-test-guarded.py -- <swift test args>`. |

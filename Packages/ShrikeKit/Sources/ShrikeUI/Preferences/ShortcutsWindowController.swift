@@ -107,7 +107,9 @@ final class ShortcutsWindowController: NSWindowController, NSWindowDelegate {
         focusSearchField()
     }
 
+#if DEBUG
     var modelForTesting: ShortcutsWindowModel { model }
+#endif
 }
 
 @MainActor

@@ -236,11 +236,11 @@ final class MetadataStoreTests: XCTestCase {
         let rp = try await store.rating(for: photo)
         let fp = try await store.isFlagged(photo)
         let rq = try await store.rating(for: other)
-        let recents = try await store.recentFolders(limit: 5)
+        let recents = try await store.tableCountsForTesting().recents
         XCTAssertEqual(rp, 5)
         XCTAssertTrue(fp)
         XCTAssertEqual(rq, 2)
-        XCTAssertEqual(recents.map(\.path), ["/some/folder"])
+        XCTAssertEqual(recents, 0, "the unread history is cleared once")
         // Keyed by path now: survives a content change.
         try Data(repeating: 1, count: 99).write(to: photo)
         let rp2 = try await store.rating(for: photo)
@@ -417,39 +417,5 @@ final class MetadataStoreTests: XCTestCase {
                                                   fallback: nil)
         XCTAssertTrue(good.isPersistent)
         XCTAssertNil(good.openError)
-    }
-
-    // MARK: - Recent folders
-
-    func testRecentFolders_addAndList() async throws {
-        let tmp = TempDir("meta-recents")
-        defer { tmp.cleanup() }
-        let store = try makeStore(tmp)
-
-        let a = tmp.url.appendingPathComponent("a", isDirectory: true)
-        let b = tmp.url.appendingPathComponent("b", isDirectory: true)
-        let c = tmp.url.appendingPathComponent("c", isDirectory: true)
-        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
-
-        // The 5 ms sleeps only separate the stored timestamps so the order is defined;
-        // a sleep never returns early, so a slow machine cannot break this.
-        try await store.addRecentFolder(a)
-        try await Task.sleep(nanoseconds: 5_000_000)
-        try await store.addRecentFolder(b)
-        try await Task.sleep(nanoseconds: 5_000_000)
-        try await store.addRecentFolder(c)
-
-        let recents = try await store.recentFolders(limit: 10)
-        XCTAssertEqual(recents.count, 3)
-        XCTAssertEqual(recents[0].lastPathComponent, "c")
-        XCTAssertEqual(recents[2].lastPathComponent, "a")
-
-        // Reopening a — it should float to the top.
-        try await Task.sleep(nanoseconds: 5_000_000)
-        try await store.addRecentFolder(a)
-        let recents2 = try await store.recentFolders(limit: 10)
-        XCTAssertEqual(recents2[0].lastPathComponent, "a")
     }
 }

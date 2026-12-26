@@ -39,7 +39,7 @@ settings:
     # Scripts/install-local.sh and Scripts/make-package.sh stamp it with
     # `git rev-list --count HEAD`, so installed copies always outrank
     # DerivedData builds in Launch Services ("Open With").
-    MARKETING_VERSION: "0.2.36"
+    MARKETING_VERSION: "0.2.37"
     CURRENT_PROJECT_VERSION: "1"
     # Signing lives in Config/Signing.xcconfig (see the Shrike target).
   configs:
@@ -140,6 +140,15 @@ targets:
           # (Xcode's setting for ld's -no_exported_symbols; Xcode warns if
           # the flag is passed through OTHER_LDFLAGS.)
           LD_EXPORT_SYMBOLS: NO
+          # Leaves out the table of function start addresses (about 60 KB per
+          # arch). Nothing reads it at run time, and crash logs still get
+          # their names from the dSYM. The cost: tools that look at an
+          # installed (stripped) copy without its dSYM, like `sample`, can no
+          # longer tell where one nameless function ends and the next starts.
+          OTHER_LDFLAGS: "$(inherited) -Wl,-no_function_starts"
+          # arm64 only: 12 instead of 32 bytes for each Objective-C method that
+          # is called (one jump more per call). Its effect on speed is not timed yet.
+          "OTHER_LDFLAGS[arch=arm64]": "$(inherited) -Wl,-no_function_starts -Wl,-objc_stubs_small"
 
 schemes:
   Shrike:

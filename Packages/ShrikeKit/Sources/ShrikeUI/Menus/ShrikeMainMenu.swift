@@ -486,11 +486,13 @@ public final class ShrikeMainMenu: NSObject, NSMenuDelegate {
         for (n, row) in rows.enumerated() { row.0.image = complete ? images[n] : nil }
     }
 
+#if DEBUG
     /// Every menu now (tests).
     func applyAllIconsForTesting() {
         iconedMenus.removeAll()
         for item in menu.items { if let sub = item.submenu { applyIcons(opening: sub) } }
     }
+#endif
 
     private func submenuItem(_ submenu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")

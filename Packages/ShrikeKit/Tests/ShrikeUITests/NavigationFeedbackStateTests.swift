@@ -441,15 +441,4 @@ final class NavigationFeedbackStateTests: XCTestCase {
             "the current generation is still eligible"
         )
     }
-
-    func testOverlay_ForceHidden_BypassesAutoHidePref() {
-        // Teardown path — window is closing, overlay goes away regardless
-        // of user preference.
-        let state = NavigationFeedbackState(overlayAutoHides: false)
-        state.didShowOverlay()
-        XCTAssertTrue(state.overlayVisible)
-
-        state.forceOverlayHidden()
-        XCTAssertFalse(state.overlayVisible)
-    }
 }

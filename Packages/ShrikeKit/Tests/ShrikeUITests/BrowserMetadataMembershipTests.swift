@@ -154,7 +154,8 @@ final class BrowserMetadataMembershipTests: XCTestCase {
             await reload?.value
             XCTAssertEqual(content.selectedItems.map(\.url), chooseOne ? [urls[1]] : [])
             XCTAssertEqual(visible(browser), Array(urls.prefix(2)))
-            XCTAssertEqual(browser.inspectorStateForTesting.count, chooseOne ? 1 : 0)
+            // For one photo the panel follows the read of its header.
+            try await until { browser.inspectorStateForTesting.count == (chooseOne ? 1 : 0) }
             browser.hydrationGateForTesting = nil; browser.close()
         }
     }
@@ -338,6 +339,7 @@ final class BrowserMetadataMembershipTests: XCTestCase {
         XCTAssertTrue(browser.contentController.select(urls: [urls[0], urls[1]]))
         browser.perform(.compare)
         let compare = try XCTUnwrap(CompareWindow.current)
+        await compare.waitUntilSeen()
         compare.rate(5, allPanes: false); await compare.waitForCullingWrites()
         XCTAssertEqual(visible(browser), [urls[1], urls[2], urls[0]])
         XCTAssertEqual(Set(browser.contentController.selectedItems.map(\.url)), Set([urls[0], urls[1]]))
@@ -371,6 +373,7 @@ final class BrowserMetadataMembershipTests: XCTestCase {
         XCTAssertEqual(content.selectionAnchorURL, urls[0]); XCTAssertTrue(grid.hasKeyMovingEnd)
         browser.perform(.compare)
         let compare = try XCTUnwrap(CompareWindow.current)
+        await compare.waitUntilSeen()
         compare.rate(5, allPanes: false); await compare.waitForCullingWrites()
         XCTAssertEqual(visible(browser), [urls[1], urls[2], urls[0]])
         XCTAssertEqual(Set(content.selectedItems.map(\.url)), Set([urls[0], urls[1]]))
@@ -389,6 +392,7 @@ final class BrowserMetadataMembershipTests: XCTestCase {
         browser.contentController.filter = BrowserFilter(flaggedOnly: true)
         let compare = CompareWindow.open(.init(list: urls.map { ImageGroup(primary: $0) }, shown: [0, 1], truncated: false),
             services: services, origin: viewer, frame: nil)
+        await compare.waitUntilSeen()
         compare.toggleFlag(allPanes: false); await compare.waitForCullingWrites()
         XCTAssertEqual(visible(browser), [urls[0]])
         XCTAssertEqual(browser.contentController.filter, BrowserFilter(flaggedOnly: true))

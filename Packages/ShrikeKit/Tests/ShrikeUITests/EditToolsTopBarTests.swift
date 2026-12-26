@@ -200,7 +200,7 @@ final class EditToolsTopBarTests: XCTestCase {
         XCTAssertEqual(content.editEntryReason, ViewerContentView.decodeErrorEditReason)
         XCTAssertTrue(try XCTUnwrap(item.toolTip).hasSuffix("\n" + ViewerContentView.decodeErrorEditReason))
         XCTAssertFalse(viewer.canPerform(.editImage), "Edit Photo is off on a decode error")
-        content.setImage(RotateDirectionTests.quadrants(), index: 0, total: 1)
+        content.setImage(RotateDirectionTests.quadrants(), index: 0, total: 1, readAt: .now)
         XCTAssertNil(content.editEntryReason)
         XCTAssertFalse(try XCTUnwrap(item.toolTip).contains("\n"))
     }
@@ -211,7 +211,7 @@ final class EditToolsTopBarTests: XCTestCase {
         let viewer = try await makeViewer()
         defer { viewer.close() }
         let content = viewer.contentRootForTesting
-        content.setImage(RotateDirectionTests.quadrants(), index: 0, total: 1)
+        content.setImage(RotateDirectionTests.quadrants(), index: 0, total: 1, readAt: .now)
         content.showDecodeError()
         viewer.enterEditMode(landOn: nil)
         viewer.enterEditMode(landOn: .crop)

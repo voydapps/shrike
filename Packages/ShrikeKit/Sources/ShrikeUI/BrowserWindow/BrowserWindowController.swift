@@ -183,8 +183,15 @@ public final class BrowserWindowController: NSWindowController {
     /// a second window on the folder hears about trash / move / rename.
     lazy var fileOps = FileOps(metadata: services.metadataStore, backups: services.backupStore,
                                watchers: watcherScope)
+    private var swappedReadGuard = LateReadGuard()
+    /// When the listed folder was read.
+    private(set) var listedAt = ReadMoment.now
     /// Trashes run one after another.
-    var trashChain: Task<Void, Never>?
+    var trashChain: Task<Void, Never>? { didSet { trashOrder = trashChain } }
+    /// What a photo on its way to the Trash waits for: all of it, but not the
+    /// Undo of a Copy or Move of other photos, which can take half a minute on
+    /// a slow share. Work on the same photo waits in the line (`OrientationWrites`).
+    var trashOrder: Task<Void, Never>?
     /// Rotate / flip presses waiting 500 ms for their write.
     var pendingOrientation: BrowserPendingOrientation? {
         didSet { syncRotateWriteHold() }
@@ -268,6 +275,7 @@ public final class BrowserWindowController: NSWindowController {
             root: window?.contentView ?? contentController.view,
             afterUpdate: { [weak self] in self?.layoutNoticeStack() }
         )
+        NotificationCenter.default.addObserver(self, selector: #selector(photosSwapped(_:)), name: SwappedPhotos.notification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshChromePreferences), name: .shrikeChromePreferencesChanged, object: nil)
         contentController.onFilterSummaryChange = { [weak self] value in
             guard let self else { return }
@@ -629,9 +637,11 @@ public final class BrowserWindowController: NSWindowController {
         Task.detached(priority: .utility) { await cache.prefetch(sources, maxPixelSize: px) }
     }
 
+#if DEBUG
     /// The inspector pane (tests drive its chip callbacks).
     var inspectorForTesting: InspectorPaneController { inspectorController }
     var noticeStackForTesting: NSStackView? { noticeStack }
+#endif
 
     @objc private func refreshChromePreferences() { contentController.refreshChromePreferences() }
 
@@ -848,11 +858,13 @@ public final class BrowserWindowController: NSWindowController {
         applyFilter(.none)
     }
 
+#if DEBUG
     /// Test seam: the filter this window applies now.
     var currentFilterForTesting: BrowserFilter { currentFilter }
     /// Test seam: what the inspector shows now.
     var inspectorStateForTesting: InspectorState { inspectorController.stateForTesting }
     var inspectorControllerForTesting: InspectorPaneController? { inspectorController }
+#endif
 
     /// A new folder starts without a search (sidebar pick, drop, Go).
     /// The grid's filter drops the term too, so the new listing is not
@@ -877,12 +889,14 @@ public final class BrowserWindowController: NSWindowController {
         filterClosedByClickNumber = frame.contains(event.locationInWindow) ? event.eventNumber : nil
     }
 
+#if DEBUG
     var filterPopoverIsShownForTesting: Bool? { filterPopover?.isShown }
 
     /// Test seam: the open popover's controller.
     var filterPopoverForTesting: BrowserFilterPopover? {
         filterPopover?.contentViewController as? BrowserFilterPopover
     }
+#endif
 
     private func applyFilter(_ filter: BrowserFilter) {
         // Preserve the search term from the search field — the popover
@@ -1000,6 +1014,7 @@ public final class BrowserWindowController: NSWindowController {
         // Reload selection belongs only to its originating folder. Explicit
         // follow/drop selection still targets the destination and stays intact.
         if currentFolder != std { pendingReselection = [] }
+        if currentFolder != std { toastHost.showsAnotherFolder() }
         currentFolder = std
         // The sidebar stops pointing at the previous folder at once.
         if !isReload { treeController.willNavigate(to: std) }
@@ -1022,6 +1037,7 @@ public final class BrowserWindowController: NSWindowController {
         let backups = services.backupStore
         let hidden = Prefs.showHiddenFiles
         let enumerate = folderEnumerator
+        let reading = ReadMoment.now
         let signpost = ShrikeSignposts.browser.begin("folderFirstPaint")
         listingTask = Task { @MainActor [weak self] in
             let items: [BrowserItem]
@@ -1040,6 +1056,7 @@ public final class BrowserWindowController: NSWindowController {
             }
             ShrikeSignposts.browser.end("folderFirstPaint", signpost)
             guard self?.acceptsFolderRequest(generation, folder: std) == true else { return }
+            self?.listedAt = reading
             self?.applyFolderContents(items, folder: std, preserveLiveSelection: isReload)
             self?.showListingIssues(issues, count: items.count, folder: std)
             let hydrateSignpost = ShrikeSignposts.browser.begin("folderHydrate")
@@ -1055,7 +1072,6 @@ public final class BrowserWindowController: NSWindowController {
             self?.refreshSelectionInfo()
             self?.onHydratedForTesting?()
             guard !Task.isCancelled, self?.acceptsFolderRequest(generation, folder: std) == true else { return }
-            try? await store.addRecentFolder(std)
         }
     }
 
@@ -1286,8 +1302,26 @@ public final class BrowserWindowController: NSWindowController {
         pairedViewer?.applyCullingValues(values)
     }
 
+    /// Reads the stars and flags of a few photos again (`SwappedPhotos`).
+    @objc func photosSwapped(_ notification: Notification) {
+        let swapped = SwappedPhotos.urls(notification), listed = contentController.allItems
+        let store = services.metadataStore
+        let token = swappedReadGuard.begin()
+        Task { @MainActor [weak self] in
+            // Comparing 50,000 paths takes a tenth of a second.
+            let urls = await SwappedPhotos.matches(swapped, in: listed)
+            guard !urls.isEmpty else { return }
+            let records = await store.records(for: urls)
+            guard let self else { return }
+            // Stars set while this read was under way are newer.
+            let newer = self.swappedReadGuard.written(since: token)
+            self.applyCullingValues(Dictionary(uniqueKeysWithValues: urls.filter { !newer.contains($0) }.map { ($0, records[$0] ?? FileRecord()) }))
+        }
+    }
+
     /// Updates cells and the inspector (no forwarding).
     public func applyCullingValues(_ values: [URL: FileRecord]) {
+        swappedReadGuard.noteWrite(values.keys)
         let previousCount = contentController.visibleItems.count
         contentController.applyCulling(values)
         updateInspectorFromSelection()
@@ -1338,17 +1372,40 @@ public final class BrowserWindowController: NSWindowController {
         let groups = items.map(\.group)
         let next = Self.selectionAfterRemoving(items.map(\.url), from: contentController.visibleItems.map(\.url))
         let ops = fileOps
-        let previous = trashChain
-        trashChain = Task { @MainActor [weak self] in
-            await previous?.value
+        flushPendingOrientation()
+        let what = groups.count == 1 ? "“\(FileNameFit.short(groups[0].displayName))”" : "\(groups.count) photos"
+        let trash = OrientationWrites.trash(groups.map(\.primary), "Moving \(what) to the Trash", on: busyHost,
+                                            after: trashOrder, in: trashChain) { [weak self] entry, done in
             do {
                 let receipt = try await ops.trash(groups)
+                await entry.trashed(receipt)
+                entry.end()   // a question may follow
+                done.open()
                 await self?.didTrash(receipt, next: next)
             } catch {
-                let failures = groups.map { (group: $0, error: (error as? FileOpsError) ?? FileOpsError.io($0.primary, reason: error.localizedDescription)) }
-                await self?.handleTrashFailures(failures, next: next)
+                entry.end()
+                done.open()
+                let failures = await Task.detached { Self.failures(of: groups, error) }.value
+                if let stayed = await self?.handleTrashFailures(failures, next: next) { self?.toast(stayed, kind: .error) }
             }
         }
+        trashChain = trash.chain
+        trashOrder = trash.work
+    }
+
+    /// None of them went, and there is one error for all. When it is about one
+    /// file ("“a.jpg” is locked"), it counts for the others that are locked, too.
+    nonisolated static func failures(of groups: [ImageGroup], _ error: any Error) -> [(group: ImageGroup, error: FileOpsError)] {
+        let known = (error as? FileOpsError) ?? .io(groups[0].primary, reason: error.localizedDescription)
+        var all: [(group: ImageGroup, error: FileOpsError)] = groups.map { ($0, known) }
+        guard case .io(let url, let reason) = known, reason.hasPrefix("“\(url.lastPathComponent)” ") else { return all }
+        for i in all.indices where !groups[i].allURLs.contains(url) {
+            let file = groups[i].primary
+            var info = stat()
+            let isLocked = lstat(file.path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) != 0
+            all[i].error = .io(file, reason: isLocked ? reason.replacingOccurrences(of: "“\(url.lastPathComponent)”", with: "“\(file.lastPathComponent)”") : "")
+        }
+        return all
     }
 
     /// Waits for queued trashes (tests).
@@ -1365,13 +1422,17 @@ public final class BrowserWindowController: NSWindowController {
     }
 
     /// No Trash on the volume → the permanent-delete alert (Delete removes for good).
-    /// Other errors → an error toast.
-    private func handleTrashFailures(_ failures: [(group: ImageGroup, error: FileOpsError)], next: URL?) async {
+    /// Returns what stayed and why, to be said with the rest.
+    private func handleTrashFailures(_ failures: [(group: ImageGroup, error: FileOpsError)], next: URL?) async -> String? {
+        var told: [String] = []
         let noTrash = failures.filter { if case .noTrash = $0.error { return true } else { return false } }
         if let first = noTrash.first {
             _ = first
             let copy = FileActionCopy.noTrashDelete(noTrash.map(\.group))
             let title = copy.message
+            // The question is about these photos: one that arrives at a name
+            // while it is open is not deleted.
+            let seen = await SeenPhoto.stamps(of: noTrash.map(\.group))
             let choice: Int?
             if let responder = alertResponderForTesting {
                 choice = responder(title)
@@ -1384,21 +1445,24 @@ public final class BrowserWindowController: NSWindowController {
                 )
             }
             if choice == 0 {
-                var deleted: Set<URL> = []
-                for failure in noTrash {
+                var deleted: Set<URL> = [], stayed: [FileActionCopy.Failure] = []
+                for (failure, seen) in zip(noTrash, seen) {
                     do {
-                        try await fileOps.deleteImmediately(failure.group)
+                        try await SlowWork.watch("Deleting “\(FileNameFit.short(failure.group.displayName))”", on: busyHost) {
+                            try await fileOps.deleteImmediately(failure.group, asSeen: seen)
+                        }
                         deleted.insert(failure.group.primary)
                     } catch {
-                        toast(FileActionCopy.deleteFailed(failure.group, error: error), kind: .error)
+                        stayed.append((failure.group, error))
                     }
                 }
+                if !stayed.isEmpty { told.append(FileActionCopy.deleteFailed(stayed)) }
                 removeFromList(deleted, next: next)
             }
         }
-        if let other = failures.first(where: { if case .noTrash = $0.error { return false } else { return true } }) {
-            toast(FileActionCopy.trashFailed(other.group, error: other.error), kind: .error)
-        }
+        let others = failures.filter { if case .noTrash = $0.error { return false } else { return true } }
+        if !others.isEmpty { told.append(FileActionCopy.trashFailed(others.map { ($0.group, $0.error) })) }
+        return told.isEmpty ? nil : told.joined(separator: " ")
     }
 
     /// Another window (the viewer) moved these photos to the Trash: drop
@@ -1416,44 +1480,50 @@ public final class BrowserWindowController: NSWindowController {
         guard !primaries.isEmpty else { return }
         contentController.setItems(contentController.allItems.filter { !primaries.contains($0.group.primary) })
         if let next { _ = contentController.select(url: next) }
-        refreshStatusBar()
+        refreshSelectionInfo()
         updateSubtitle()
     }
 
     private func didTrash(_ receipt: TrashReceipt, next: URL?) async {
-        if !receipt.failures.isEmpty {
-            await handleTrashFailures(receipt.failures.map { (group: $0.group, error: $0.error) }, next: next)
+        let stayed = receipt.failures.isEmpty ? nil : await handleTrashFailures(receipt.failures.map { (group: $0.group, error: $0.error) }, next: next)
+        guard !receipt.items.isEmpty else {
+            if let stayed { toast(stayed, kind: .error) }
+            return
         }
-        guard !receipt.items.isEmpty else { return }
         removeFromList(Set(receipt.trashedGroups.map(\.primary)), next: next)
         guard let undo = window?.undoManager else { return }
         undo.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated { target.undoTrash(receipt) }
         }
         undo.setActionName("Move to Trash")
-        undoToast(BackupNotice.toast(.trashed(FileActionCopy.movedToTrash(receipt.trashedGroups)),
-                                     notSaved: receipt.backupsNotSaved, of: receipt.trashedGroups.count))
+        var content = ToastContent.trashed([FileActionCopy.movedToTrash(receipt.trashedGroups), stayed].compactMap { $0 }.joined(separator: " "))
+        if stayed != nil { content.kind = .error }
+        undoToast(BackupNotice.toast(content, notSaved: receipt.backupsNotSaved, of: receipt.trashedGroups.count))
     }
 
     private func undoTrash(_ receipt: TrashReceipt) {
         let ops = fileOps
         let name = receipt.trashedGroups.first?.displayName ?? ""
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        let originals = receipt.trashedGroups.map(\.primary)
+        trashChain = OrientationWrites.fileWork(.move, originals, after: trashChain) { [weak self] entry in
             do {
-                let result = try await ops.restore(receipt)
-                guard let first = result.groups.first, let original = receipt.trashedGroups.first else {
-                    self.toast(FileActionCopy.noLongerInTrash(name), kind: .error)
+                let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self?.busyHost) { try await ops.restore(receipt) }
+                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                entry.end()
+                guard let self else { return }
+                guard let first = result.photos.first else {
+                    self.toast("Couldn't put back “\(FileNameFit.short(name))”.", kind: .error)
                     return
                 }
                 if let folder = self.currentFolder {
-                    self.pendingSelection = first.primary
+                    self.pendingSelection = first.now.primary
                     self.navigate(to: folder, updateHistory: false)
                 }
-                self.toast(BackupNotice.toast(ToastContent(FileActionCopy.putBack(original: original, restored: first)),
+                self.toast(BackupNotice.toast(FileActionCopy.putBack(result),
                                               notSaved: result.backupsNotSaved, of: result.groups.count))
+                self.toastHost.arePutBack(result)
             } catch {
-                self.toast(FileActionCopy.noLongerInTrash(name), kind: .error)
+                self?.toast(FileActionCopy.putBackFailed(name, error: error), kind: .error)
             }
         }
     }
@@ -1590,11 +1660,15 @@ public final class BrowserWindowController: NSWindowController {
         return filled
     }
 
+#if DEBUG
     /// Test seam: the bottom bar's status text.
     var statusTextForTesting: String { bottomBar.statusField.stringValue }
+#endif
 
+#if DEBUG
     /// Waits for the inspector's header read (tests).
     func waitForInspectorInfo() async { await inspectorInfoTask?.value }
+#endif
 
     // MARK: - Toasts
 
@@ -1634,6 +1708,21 @@ public final class BrowserWindowController: NSWindowController {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.transferNoticeSeconds, execute: work)
     }
 
+    /// A copy / move where photos failed or are not where one would look: the
+    /// band stays until the user closes it (or the next copy / move takes its
+    /// place). People erase a card after copying it, so this must not
+    /// disappear by itself.
+    func showTransferFailure(_ text: String, kind: InlineNotice.Kind = .error, buttons: [(String, () -> Void)]) {
+        transferNoticeDismiss?.cancel()
+        transferNoticeDismiss = nil
+        transferNotice.show(text, kind: kind, buttons: buttons + [("Close", { [weak self] in self?.hideTransferNotice() })])
+        if let element: Any = window ?? NSApp {
+            let priority: NSAccessibilityPriorityLevel = kind == .error ? .high : .medium
+            NSAccessibility.post(element: element, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: priority.rawValue])
+        }
+    }
+
     func showTransferProgress(_ content: ToastContent) -> TransferProgressTicket {
         transferNoticeDismiss?.cancel()
         transferNoticeDismiss = nil
@@ -1668,6 +1757,12 @@ public final class BrowserWindowController: NSWindowController {
     public func toast(_ content: ToastContent, action: (@MainActor () -> Void)? = nil) {
         if toastHost.superview == nil { toastHost.install(in: contentController.view) }
         toastHost.show(content, action: action)
+    }
+
+    /// The toast view, in its place: it is put there with the first toast.
+    var busyHost: ToastHostView {
+        if toastHost.superview == nil { toastHost.install(in: contentController.view) }
+        return toastHost
     }
 
     /// The Undo toast of the action just registered (it undoes only that action).
@@ -2268,8 +2363,10 @@ extension BrowserWindowController: FolderTreeDelegate {
         treeController.addFavorite(folder)
     }
 
+#if DEBUG
     /// Test seam: the sidebar.
     var treeControllerForTesting: FolderTreeViewController { treeController }
+#endif
 }
 
 // MARK: - BrowserContentDelegate

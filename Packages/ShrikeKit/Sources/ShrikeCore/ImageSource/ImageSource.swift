@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
 /// Subset of EXIF we surface to the inspector/UI. Populated from
 /// `CGImageSourceCopyPropertiesAtIndex` — raw ImageIO numbers normalised to
 /// common units (seconds, mm, real numbers) so the UI doesn't re-parse.
-public struct ExifSummary: Sendable, Codable, Hashable {
+public struct ExifSummary: Sendable, Equatable {
     public let dateTimeOriginal: Date?
     public let cameraMake: String?
     public let cameraModel: String?
@@ -61,7 +61,8 @@ public struct ExifSummary: Sendable, Codable, Hashable {
 /// Dimension + colour + EXIF payload returned by `loadProperties`.
 /// `CGImageSourceCopyPropertiesAtIndex` reads the file header only
 /// ("Dimension-only path", 2-4 ms).
-public struct ImageProperties: Sendable {
+/// A class only to keep the app small; every field is a constant.
+public final class ImageProperties: Sendable {
     public let pixelWidth: Int
     public let pixelHeight: Int
     public let orientation: CGImagePropertyOrientation

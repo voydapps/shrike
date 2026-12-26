@@ -41,14 +41,14 @@ final class SettingsPopupTests: XCTestCase {
         XCTAssertTrue(ThumbnailsTab.ceilingOptions.contains(Prefs.cacheDiskCeilingBytes))
         XCTAssertTrue(GeneralTab.recentOptions.contains(Prefs.recentFoldersLimit))
         XCTAssertTrue(EditingTab.retentionOptions.contains(Prefs.backupRetentionDays))
-        XCTAssertTrue(PerformanceTab.longEdgeOptions.contains(Prefs.maxDisplayLongEdge))
+        XCTAssertTrue(AdvancedTab.longEdgeOptions.contains(Prefs.maxDisplayLongEdge))
 
         XCTAssertTrue(SettingsChoices.including(135, in: ThumbnailsTab.sizeOptions).contains(135))
         XCTAssertTrue(SettingsChoices.including(Int64(300 << 20), in: ThumbnailsTab.ceilingOptions)
             .contains(300 << 20))
         XCTAssertTrue(SettingsChoices.including(7, in: GeneralTab.recentOptions).contains(7))
         XCTAssertTrue(SettingsChoices.including(14, in: EditingTab.retentionOptions).contains(14))
-        XCTAssertTrue(SettingsChoices.including(5000, in: PerformanceTab.longEdgeOptions).contains(5000))
+        XCTAssertTrue(SettingsChoices.including(5000, in: AdvancedTab.longEdgeOptions).contains(5000))
     }
 
     /// Choosing a grid size in Settings changes the pref and the open

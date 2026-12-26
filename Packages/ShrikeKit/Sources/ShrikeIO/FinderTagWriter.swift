@@ -26,7 +26,7 @@ import Foundation
 // MARK: - Model
 
 /// What to do to a file's tags.
-public enum FinderTagChange: Sendable, Hashable {
+public enum FinderTagChange: Sendable, Equatable {
     /// Replace all tags (an empty list removes every tag).
     case set([String])
     /// Add names that are not there yet (case-insensitive).
@@ -36,7 +36,7 @@ public enum FinderTagChange: Sendable, Hashable {
 }
 
 /// One file and the change to apply to it.
-public struct FinderTagEdit: Sendable, Hashable {
+public struct FinderTagEdit: Sendable, Equatable {
     public let url: URL
     public let change: FinderTagChange
 

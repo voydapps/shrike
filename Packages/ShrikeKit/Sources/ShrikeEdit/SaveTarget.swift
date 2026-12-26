@@ -124,7 +124,7 @@ extension ExportFormat {
 
 /// Why ⌘S can't write a file in place. Maps to the Save-panel messages
 /// for RAW (`raw`), multi-frame (`multiFrame`) and the other two.
-public enum SaveAsReason: Sendable, Hashable {
+public enum SaveAsReason: Sendable, Equatable {
     /// Camera RAW. Shrike never changes RAW files.
     case raw
     /// Animated GIF/PNG, HEIC sequence, multi-page TIFF. Writing back would
@@ -154,7 +154,7 @@ public enum SaveAsReason: Sendable, Hashable {
 }
 
 /// What ⌘S does for a file.
-public enum SaveTargetDecision: Sendable, Hashable {
+public enum SaveTargetDecision: Sendable, Equatable {
     /// Back up, then overwrite in this format.
     case inPlace(ExportFormat)
     /// Show the Save panel with `reason`'s message; `suggested` is the

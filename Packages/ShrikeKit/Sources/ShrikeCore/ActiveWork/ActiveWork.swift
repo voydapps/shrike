@@ -110,18 +110,20 @@ public final class ActiveWork: Sendable {
         }
     }
 
+#if DEBUG
     /// Runs `body` with a token open.
     public func withWork<T>(kind: Kind, detail: String = "", _ body: () throws -> T) rethrows -> T {
         let token = begin(kind: kind, detail: detail)
         defer { end(token) }
         return try body()
     }
+#endif
 
     public func snapshot() -> Snapshot {
         state.withLock { s in
             var counts: [Kind: Int] = [:]
             for entry in s.open.values { counts[entry.kind, default: 0] += 1 }
-            let details = s.open.values.sorted { $0.order < $1.order }.map(\.detail).filter { !$0.isEmpty }
+            let details = s.open.values.coldSorted { $0.order < $1.order }.map(\.detail).filter { !$0.isEmpty }
             return Snapshot(counts: counts, details: details)
         }
     }

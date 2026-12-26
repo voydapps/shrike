@@ -48,16 +48,21 @@ extension BrowserWindowController {
                 )
             }
             guard choice == 1 else { return }
-            watcherScope.ignore(paths: [url], for: .seconds(2))
-            do {
-                let preRevert = try await store.revertToOriginal(url)
-                self.fileVersionsLanded(urls: [url])
-                self.registerFileVersionUndo([(url, FileVersionStep(record: preRevert))],
-                                             actionName: "Revert to Original")
-                self.undoToast(ToastContent(SaveCopy.reverted(name), actionTitle: "Undo"))
-            } catch {
-                self.toast("Couldn't revert “\(name)”.", kind: .error)
-            }
+            // In line with the turns of this photo, whatever window they come from.
+            self.flushPendingOrientation()
+            await OrientationWrites.rotate([url], owner: nil) { [weak self] entry in
+                guard let self else { return }
+                self.watcherScope.ignore(paths: [url], for: .seconds(2))
+                do {
+                    let preRevert = try await OrientationWrites.revert(url, name, in: store, entry, on: self.busyHost)
+                    self.fileVersionsLanded(urls: [url])
+                    self.registerFileVersionUndo([FileVersionStep(record: preRevert, url)],
+                                                 actionName: "Revert to Original")
+                    self.undoToast(ToastContent(SaveCopy.reverted(name), actionTitle: "Undo"))
+                } catch {
+                    self.toast(SaveCopy.revertFailed(name, error: error), kind: .error)
+                }
+            }.value
         }
     }
 }

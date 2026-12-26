@@ -66,7 +66,9 @@ final class PreviewBadgeView: NSView {
             .withAlphaComponent(ReduceTransparency.previewBadgeAlpha(reduce: ReduceTransparency.isOn))
             .cgColor
     }
+#if DEBUG
     var fillAlphaForTesting: CGFloat { layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.alphaComponent } ?? 0 }
+#endif
 
     init() {
         super.init(frame: .zero)

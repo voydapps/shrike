@@ -175,7 +175,7 @@ public final class ImageResourceBudget: Sendable {
             source.setEventHandler { [weak self] in
                 guard let self else { return }
                 let s = self.snapshot()
-                let categories = s.bytesByCategory.keys.sorted { $0.rawValue < $1.rawValue }
+                let categories = s.bytesByCategory.keys.coldSorted { $0.rawValue < $1.rawValue }
                     .map { "\($0.rawValue)=\(s.bytesByCategory[$0] ?? 0)" }.joined(separator: ",")
                 let line = "target=\(s.normalTarget) effective=\(s.effectiveTarget) pressure=\(s.pressure) uniqueRetained=\(s.uniqueRetainedBytes) conservative=\(s.conservativeRetainedBytes) reserved=\(s.reservedEstimatedBytes) aggregate=\(s.aggregateChargedBytes) overage=\(s.aggregateOverageBytes) waiters=\(s.pendingWaiterCount) activeDiscretionary=\(s.activeDiscretionaryOperationCount) activeOversize=\(s.activeOversizeOperationCount) categories=[\(categories)]"
                 Self.profileLog.notice("\(line, privacy: .public)")
@@ -237,10 +237,12 @@ public final class ImageResourceBudget: Sendable {
             s.slotRetries = s.slotRetries.filter { $0.key.owner != owner || keeping.contains($0.key.key) }
         }
     }
+#if DEBUG
     /// Test seam: slot-freed handlers still pending for `owner`.
     internal func pendingSlotRetryCount(owner: ImageResourceOwner) -> Int {
         state.withLock { s in s.slotRetries.keys.filter { $0.owner == owner }.count }
     }
+#endif
     private func fireSlotRetries() {
         let handlers = state.withLock { s -> [@Sendable () -> Void] in
             guard !s.slotRetries.isEmpty else { return [] }
@@ -263,7 +265,7 @@ public final class ImageResourceBudget: Sendable {
         return Self.plus(Self.plus(current.retained, current.reserved), bytes) > target(s)
     }
     private func nextWaiterIndex(_ s: State) -> Int? {
-        let ordered = s.waiters.indices.sorted {
+        let ordered = s.waiters.indices.coldSorted {
             let left = s.waiters[$0].priority.rawValue, right = s.waiters[$1].priority.rawValue
             return left == right ? $0 < $1 : left > right
         }
@@ -490,7 +492,9 @@ public final class ImageResourceBudget: Sendable {
         let removed = state.withLock { $0.observers.removeValue(forKey: id) }
         withExtendedLifetime(removed) {}
     }
+#if DEBUG
     public func setPressureForTesting(_ pressure: ImageMemoryPressure) { setPressure(pressure) }
+#endif
     private func setPressure(_ pressure: ImageMemoryPressure) {
         let callbacks = state.withLock { s in
             s.pressure = pressure

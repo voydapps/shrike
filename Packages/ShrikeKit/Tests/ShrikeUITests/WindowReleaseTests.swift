@@ -389,7 +389,7 @@ final class WindowReleaseTests: XCTestCase {
             viewer.enterEditMode(landOn: .crop)
             await viewer.waitForEditLoad()
             XCTAssertTrue(viewer.contentRootForTesting.isEditModeActive)
-            viewer.exitEditMode(nil)
+            viewer.dispatch(.exitEditMode)
             let left = await waitUntil(5) { !viewer.contentRootForTesting.isEditModeActive }
             XCTAssertTrue(left, "edit mode was left")
             r = await refs(viewer)

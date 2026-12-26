@@ -140,8 +140,10 @@ extension NSTextField {
         layer.borderColor = on ? NSColor.systemRed.cgColor : nil
     }
 
+#if DEBUG
     /// True while the red error border is on (tests).
     var hasErrorBorder: Bool {
         layer?.borderWidth == ErrorLook.fieldBorderWidth
     }
+#endif
 }

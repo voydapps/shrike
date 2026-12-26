@@ -231,11 +231,13 @@ public final class ToolbarHover: NSObject {
 
     // MARK: Test seams
 
+#if DEBUG
     /// The platter's alpha as drawn (0 when none is shown).
     var platterAlphaForTesting: CGFloat {
         guard overlay.platter.opacity > 0 else { return 0 }
         return overlay.platter.backgroundColor.map { CGFloat($0.alpha) } ?? 0
     }
+#endif
 }
 
 /// The transparent view over the toolbar: tracks the pointer, draws the

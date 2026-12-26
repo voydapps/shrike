@@ -453,8 +453,10 @@ final class TransferProgressTests: XCTestCase {
         guard await heldBrowserProgress(gate, browser: browser) else { return }
         gate.answer()
         guard await finish(browser.trashChain, gate: gate) else { return }
-        XCTAssertEqual(browser.toastHost.content?.kind, .error)
-        XCTAssertNil(browser.toastHost.content?.progress)
+        // Several photos: the result stays in the band until it is closed.
+        XCTAssertEqual(browser.transferNotice.kind, .error)
+        XCTAssertEqual(browser.transferNotice.buttonTitles, ["Show List…", "Close"])
+        XCTAssertFalse(browser.transferNotice.isShowingProgress)
         XCTAssertFalse(browser.transfers.isShowingProgress)
         XCTAssertFalse(browser.window?.undoManager?.canUndo ?? true)
         XCTAssertEqual(try Data(contentsOf: existing), previous)

@@ -216,18 +216,6 @@ final class DecodeQueueTests: XCTestCase {
         }
     }
 
-    func testLoadFullRes() async throws {
-        let tmp = TempDir("decode-full")
-        defer { tmp.cleanup() }
-        let sources = try makeNavList(count: 1, tmp: tmp)
-
-        let q = DecodeQueue()
-        await q.setNavigation(list: sources, currentIndex: 0)
-        let img = try await q.loadFullRes(at: 0)
-        XCTAssertEqual(img.width, 128)
-        XCTAssertEqual(img.height, 128)
-    }
-
     // MARK: - Rapid-nav supersession
     //
     // The scenario: a folder of 81 photos, and the right arrow held down

@@ -117,6 +117,7 @@ public enum ShrikeDefaults {
 
     // MARK: - Scratch suites (one test's own store)
 
+#if DEBUG
     /// A new, empty suite for one test, named
     /// `<testRoot>/Preferences/<label>.<uuid>`. Tests only. The caller
     /// removes it with `removeScratchSuite(named:)` when the test ends;
@@ -133,7 +134,9 @@ public enum ShrikeDefaults {
         }
         return (suite, name)
     }
+#endif
 
+#if DEBUG
     /// Removes a scratch suite: its domain and its plist. Names outside
     /// this process's test Preferences folder are ignored, so this can
     /// never reach the app's own settings.
@@ -142,6 +145,7 @@ public enum ShrikeDefaults {
               name.hasPrefix(folder.path + "/"), !name.contains("/../") else { return }
         removePathSuite(name)
     }
+#endif
 
     // MARK: - Old suites in ~/Library/Preferences
 

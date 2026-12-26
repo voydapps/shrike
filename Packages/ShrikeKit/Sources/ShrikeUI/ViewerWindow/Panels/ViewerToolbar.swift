@@ -331,37 +331,7 @@ final class ViewerToolbar: HUDSurfaceView {
 
     // MARK: - Test seams
 
-    /// Test seam — ordered list of ViewerActions each button dispatches
-    /// (excluding separators). Lets issue-10 tests assert that the
-    /// toolbar has zoom-in at slot 5, zoom-out at slot 6, rotate-left at
-    /// slot 7, rotate-right at slot 8, etc.
-    internal func buttonActionsForTesting() -> [ViewerAction] {
-        buttonStack.arrangedSubviews.compactMap { view -> ViewerAction? in
-            guard let btn = view as? NSButton else { return nil }
-            let ident = btn.accessibilityIdentifier()
-            guard ident.hasPrefix("toolbar.") else { return nil }
-            return actionFromIdentifier(ident)
-        }
-    }
-
-    /// Test seam — returns the button for a given accessibility id
-    /// (e.g. "toolbar.zoomOut"). Used by hit-test tests.
-    internal func buttonWithIdentifierForTesting(_ ident: String) -> NSButton? {
-        buttonStack.arrangedSubviews
-            .compactMap { $0 as? NSButton }
-            .first { $0.accessibilityIdentifier() == ident }
-    }
-
-    /// Test seam — (target, action) pair for the button that dispatches
-    /// `action`. Lets routing tests assert that each visible button has
-    /// a unique selector (issue #10 misrouting diagnosis).
-    internal func targetActionForButtonTesting(
-        _ action: ViewerAction
-    ) -> (AnyObject?, Selector?)? {
-        guard let btn = buttonForAction(action) else { return nil }
-        return (btn.target, btn.action)
-    }
-
+#if DEBUG
     /// Test seam — reduce ViewerAction identifier to the enum case. We
     /// can't recover associated values from this identifier alone, but
     /// the top-level enum cases we care about here are all no-associated
@@ -384,6 +354,41 @@ final class ViewerToolbar: HUDSurfaceView {
         }
     }
 
+    /// Test seam — ordered list of ViewerActions each button dispatches
+    /// (excluding separators). Lets issue-10 tests assert that the
+    /// toolbar has zoom-in at slot 5, zoom-out at slot 6, rotate-left at
+    /// slot 7, rotate-right at slot 8, etc.
+    internal func buttonActionsForTesting() -> [ViewerAction] {
+        buttonStack.arrangedSubviews.compactMap { view -> ViewerAction? in
+            guard let btn = view as? NSButton else { return nil }
+            let ident = btn.accessibilityIdentifier()
+            guard ident.hasPrefix("toolbar.") else { return nil }
+            return actionFromIdentifier(ident)
+        }
+    }
+
+    /// Test seam — returns the button for a given accessibility id
+    /// (e.g. "toolbar.zoomOut"). Used by hit-test tests.
+    internal func buttonWithIdentifierForTesting(_ ident: String) -> NSButton? {
+        buttonStack.arrangedSubviews
+            .compactMap { $0 as? NSButton }
+            .first { $0.accessibilityIdentifier() == ident }
+    }
+#endif
+
+#if DEBUG
+    /// Test seam — (target, action) pair for the button that dispatches
+    /// `action`. Lets routing tests assert that each visible button has
+    /// a unique selector (issue #10 misrouting diagnosis).
+    internal func targetActionForButtonTesting(
+        _ action: ViewerAction
+    ) -> (AnyObject?, Selector?)? {
+        guard let btn = buttonForAction(action) else { return nil }
+        return (btn.target, btn.action)
+    }
+#endif
+
+#if DEBUG
     /// Test seam — the SF Symbol names of the buttons, in order.
     internal static let symbolNamesForTesting: [String] = [
         "chevron.left", "chevron.right", "plus.magnifyingglass",
@@ -395,8 +400,7 @@ final class ViewerToolbar: HUDSurfaceView {
     /// Test seam — a capsule menu opens / closes.
     internal func setHoldsOpenForTesting(_ flag: Bool) { holdsOpen = flag }
 
-    /// Test seam — content-container frame.
-    internal var contentContainerFrameForTesting: CGRect { contentContainer.frame }
+#endif
 }
 
 // MARK: - NSSharingServicePickerDelegate

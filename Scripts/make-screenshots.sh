@@ -9,10 +9,11 @@
 # info-histogram, compare, batch, contact-sheet). Without arguments every file
 # in src/ is processed.
 #
-# For each source the script writes the only two files git tracks:
+# For each source the script writes the files git tracks:
 #   site/screenshots/<name>.webp        the picture on the page (2400 px wide for
 #                                       "viewer", 1400 px for the others; never enlarged)
 #   site/screenshots/full/<name>.webp   the Enlarge version (up to 5120 px wide)
+# plus, for "viewer" only, site/screenshots/viewer-1200.webp for narrow screens.
 # Both are converted to sRGB, stripped of metadata, WebP quality 85.
 #
 # Afterwards: check the width/height attributes printed below against
@@ -48,6 +49,10 @@ for name in "${names[@]}"; do
   prof=(); [ -f "$SRGB" ] && prof=(-profile "$SRGB")
   magick "$in" -auto-orient ${prof[@]+"${prof[@]}"} -strip -resize "${w}x>" -quality 85 "$OUT/$name.webp"
   magick "$in" -auto-orient ${prof[@]+"${prof[@]}"} -strip -resize "5120x>" -quality 85 "$OUT/full/$name.webp"
+  # The hero also has a small copy for narrow screens (srcset in index.html).
+  if [ "$name" = "viewer" ]; then
+    magick "$in" -auto-orient ${prof[@]+"${prof[@]}"} -strip -resize "1200x>" -quality 85 "$OUT/$name-1200.webp"
+  fi
   echo "$name: page $(magick identify -format '%wx%h' "$OUT/$name.webp") $(stat -f %z "$OUT/$name.webp") bytes; full $(magick identify -format '%wx%h' "$OUT/full/$name.webp") $(stat -f %z "$OUT/full/$name.webp") bytes"
 done
 echo "done. Now check width/height in site/index.html, update site/screenshots/README.md, run: bash Scripts/check-site.sh"

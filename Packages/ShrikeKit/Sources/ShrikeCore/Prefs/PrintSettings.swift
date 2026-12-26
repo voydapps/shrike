@@ -14,7 +14,7 @@
 import Foundation
 
 /// What the Print panel and the Contact Sheet sheet remember.
-public struct PrintSettings: Codable, Sendable, Hashable {
+public struct PrintSettings: Codable, Sendable, Equatable {
 
     /// Print ▸ Scaling.
     public enum Scaling: String, Codable, Sendable, CaseIterable {

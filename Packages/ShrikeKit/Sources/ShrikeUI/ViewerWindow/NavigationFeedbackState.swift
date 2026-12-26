@@ -53,7 +53,7 @@ public enum NavigationFeedbackPhase: Sendable, Hashable {
 
 /// Result of asking the state machine "should I paint this layer right now?".
 /// Each layer call site uses the corresponding `should*` helper to decide.
-public struct NavigationFeedbackSnapshot: Sendable, Hashable {
+public struct NavigationFeedbackSnapshot: Sendable, Equatable {
     public let generation: UInt64
     public let phase: NavigationFeedbackPhase
 
@@ -207,6 +207,7 @@ public final class NavigationFeedbackState {
         }
     }
 
+#if DEBUG
     /// Whether the bottom-right "PREVIEW" badge should be on screen for a
     /// given generation. The view layer asks the state machine; it doesn't
     /// track phase itself.
@@ -219,6 +220,7 @@ public final class NavigationFeedbackState {
         guard generation == currentGeneration else { return false }
         return phase == .showingThumb
     }
+#endif
 
     /// Reset back to idle. Called when a nav error lands (error overlay is
     /// its own feedback, distinct from this pipeline) or when the window
@@ -241,6 +243,7 @@ public final class NavigationFeedbackState {
         return overlayToken
     }
 
+#if DEBUG
     /// Called by the idle-fade task after `overlayIdleTimeout` elapses.
     /// Returns `true` if the caller should actually animate the fade-out.
     /// Returns `false` when:
@@ -255,11 +258,5 @@ public final class NavigationFeedbackState {
         overlayVisible = false
         return true
     }
-
-    /// Explicit hide — used by the window teardown path. Bypasses the
-    /// auto-hide preference; this is not user-facing fade behavior, it's
-    /// cleanup.
-    public func forceOverlayHidden() {
-        overlayVisible = false
-    }
+#endif
 }

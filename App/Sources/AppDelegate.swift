@@ -81,8 +81,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.appKitStartState = nil
         }
         willFinishSignpost = ShrikeSignposts.launch.begin("willFinishLaunching")
-        // Before the first viewer is built (three cheap defaults removals).
-        Prefs.removeRetiredEditRailKeys()
         defer {
             if let willFinishSignpost {
                 ShrikeSignposts.launch.end("willFinishLaunching", willFinishSignpost)
@@ -109,8 +107,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didFinishSignpost = ShrikeSignposts.launch.begin("didFinishLaunching")
 
         let servicesState = ShrikeSignposts.launch.begin("makeServices")
-        // Stored values of removed keys go away.
-        Prefs.removeRetiredKeys()
         var services = ShrikeServices.makeDefault()
         services.backupStore = .shared
         coordinator.services = services

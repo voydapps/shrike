@@ -295,12 +295,9 @@ final class CropPanel: NSView, NSTextFieldDelegate {
         onDraftChanged?()
     }
 
-    func setAspect(_ preset: Aspect) {
-        aspect = preset
-    }
-
     // MARK: - Test seams
 
+#if DEBUG
     internal var _aspectPopup: NSPopUpButton { aspectPopup }
     internal var _widthField: NSTextField { widthField }
     internal var _heightField: NSTextField { heightField }
@@ -308,7 +305,9 @@ final class CropPanel: NSView, NSTextFieldDelegate {
     internal var _resetButton: NSButton { resetButton }
     internal var _thirdsCheckbox: NSButton { thirdsCheckbox }
     internal var _goldenCheckbox: NSButton { goldenCheckbox }
+#endif
 
+#if DEBUG
     /// Pure aspect-math helper — given a locked `ratio`, an input rect
     /// side that the user just typed, and which side they edited,
     /// return the complementary side. Extracted so
@@ -327,6 +326,7 @@ final class CropPanel: NSView, NSTextFieldDelegate {
             return max(1, Int((Double(editedValue) * ratio).rounded()))
         }
     }
+#endif
 
     enum Axis { case width, height }
 }

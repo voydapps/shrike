@@ -148,9 +148,11 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
     // MARK: - Pill state
 
     private var fadeOutWorkItem: DispatchWorkItem?
+#if DEBUG
     /// Test seam: lets a test check that an idle fade is (not) scheduled,
     /// when it was re-scheduled, and with which delay, without waiting for it.
     internal var scheduledFadeIDForTesting: ObjectIdentifier? { fadeOutWorkItem.map(ObjectIdentifier.init) }
+#endif
     internal private(set) var scheduledFadeDelayForTesting: TimeInterval?
     /// How many idle fades have been scheduled so far (a restart adds one).
     internal private(set) var scheduledFadeCountForTesting = 0
@@ -327,6 +329,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         self?.postDefaultAnnouncement(msg)
     }
 
+#if DEBUG
     /// Test-injection seam for back-dating the last-announcement epoch
     /// so tests can fast-forward past the 2 s throttle without sleeping.
     /// Subtracts `seconds` from `lastAnnouncementEpoch` — e.g. calling
@@ -336,6 +339,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         guard let last = lastAnnouncementEpoch else { return }
         lastAnnouncementEpoch = last.addingTimeInterval(-seconds)
     }
+#endif
 
     private var isVoiceOverActive: Bool {
         voiceOverEnabledOverride ?? NSWorkspace.shared.isVoiceOverEnabled
@@ -362,6 +366,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
 
     /// Current label text sans the error prefix.
     private var baseLabelText: String = ""
+#if DEBUG
     /// What the label draws now (tests).
     internal var labelTextForTesting: NSAttributedString { label.attributedStringValue }
     /// Layout seams (tests): the text label's and the marks label's frames.
@@ -375,6 +380,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         return marksLabel.isHidden ? nil : marksLabel.alignmentRect(forFrame: marksLabel.frame)
     }
     internal var marksTextWidthForTesting: CGFloat { marksLabel.attributedStringValue.size().width }
+#endif
 
     /// Stars, flag, tag dots, RAW chip, pencil.
     private let marksLabel = NSTextField(labelWithString: "")
@@ -485,6 +491,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
                                                          : "\(marks.pairKind ?? "Primary") shown, RAW available")
     }
 
+#if DEBUG
     /// Test seams: chip hover without a pointer.
     internal func setChipHoveredForTesting(_ on: Bool) { chipButton.setHovered(on) }
     internal var chipPlatterAlphaForTesting: CGFloat { chipButton.platterAlphaForTesting }
@@ -494,6 +501,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         layoutSubtreeIfNeeded()
         return chipButton.isHidden ? nil : chipButton.frame
     }
+#endif
 
     override func layout() {
         super.layout()
@@ -910,6 +918,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
 
     // MARK: - Testing hooks
 
+#if DEBUG
     /// Fire the pending grace-show task without sleeping. Reads the
     /// `predicted` value captured by the most recent
     /// `scheduleHairlineShow(predicted:)` call so tests see the same
@@ -941,15 +950,6 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         task.cancel()
         pendingErrorRevertTask = nil
         clearErrorState(animated: false)
-    }
-
-    /// Fire the pending deferred-hide task without sleeping.
-    internal func fireHairlineDeferredHideForTesting() {
-        guard let task = pendingHairlineHideTask else { return }
-        task.cancel()
-        pendingHairlineHideTask = nil
-        guard isHairlineVisible else { return }
-        performCompletionTail()
     }
 
     /// Fire the pending Phase B transition task without sleeping the
@@ -1011,6 +1011,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
     internal var currentProgressForTesting: CGFloat {
         currentProgressFraction
     }
+#endif
 
     // MARK: - Hairline implementation
 
@@ -1773,6 +1774,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
 
     // MARK: - VO testing hooks
 
+#if DEBUG
     /// Drain the 500 ms deferred announcement task synchronously. Mirrors
     /// what the runloop would do 500 ms after the hairline reveal.
     internal func fireVoiceOverAnnouncementForTesting() {
@@ -1786,6 +1788,7 @@ final class NavigationPositionOverlayView: HUDSurfaceView {
         pendingVoiceOverAnnouncementTask = nil
         fireVoiceOverAnnouncementIfPermitted()
     }
+#endif
 
     // MARK: - Held open by the capsule
 
@@ -1906,8 +1909,10 @@ final class PillChipButton: NSButton {
         CATransaction.commit()
     }
 
+#if DEBUG
     /// The platter's white alpha as drawn: 0.10 hovered, else 0.
     var platterAlphaForTesting: CGFloat { platter.opacity > 0 ? Self.platterAlpha : 0 }
+#endif
 }
 
 // MARK: - Pill marks
@@ -1961,6 +1966,7 @@ public struct PillMarks: Equatable, Sendable {
 
     var isEmpty: Bool { rating <= 0 && !flagged && !hasRAW && tags.isEmpty && !edited }
 
+#if DEBUG
     /// Base text followed by the marks (one string; tests and VoiceOver).
     @MainActor
     static func attributedText(base: String, marks: PillMarks) -> NSAttributedString {
@@ -1968,6 +1974,7 @@ public struct PillMarks: Equatable, Sendable {
         out.append(marksText(marks))
         return out
     }
+#endif
 
     /// Between the counter and the name in the plain text (VoiceOver,
     /// error state); `baseText` draws it as a secondary "·".

@@ -260,6 +260,79 @@ class ReleaseGateTests(unittest.TestCase):
             gate.Gate(self.root, 'v1.2.3', changed, self.developer).execute()
         self.assert_no_package_or_publication()
 
+    def split_gate(self):
+        return gate.Gate(self.root, 'v1.2.3', self.runner, self.developer)
+
+    def test_one_run_per_job_writes_its_own_receipt(self):
+        self.split_gate().test(2)
+        receipt = json.loads((self.root / 'build/release-gate/test-2.json').read_text())
+        self.assertEqual((receipt['run'], receipt['commit'], receipt['status']), (2, SHA, 'passed'))
+        self.assertEqual(len([a for a in self.calls if a[:3] == ['xcrun', 'swift', 'test']]), 1)
+        self.assert_no_package_or_publication()
+
+    def test_failed_run_leaves_no_receipt(self):
+        self.split_gate().test(1)
+        self.calls.clear()
+        self.fail_test = 1
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.split_gate().test(1)
+        self.assertFalse((self.root / 'build/release-gate/test-1.json').exists())
+
+    def test_package_needs_all_three_receipts(self):
+        for present in ((), (1, 2), (1, 3), (2, 3)):
+            with self.subTest(present=present):
+                for number in (1, 2, 3):
+                    (self.root / f'build/release-gate/test-{number}.json').unlink(missing_ok=True)
+                for number in present:
+                    self.split_gate().test(number)
+                self.calls.clear()
+                with self.assertRaisesRegex(RuntimeError, 'no passing receipt'):
+                    self.split_gate().package()
+                self.assert_no_package_or_publication()
+
+    def three_receipts(self):
+        for number in (1, 2, 3):
+            self.split_gate().test(number)
+        self.calls.clear()
+
+    def test_package_takes_three_receipts_without_running_tests_again(self):
+        self.three_receipts()
+        with self.assertRaisesRegex(RuntimeError, 'package boundary reached'):
+            self.split_gate().package()
+        self.assertFalse(any(a[:3] == ['xcrun', 'swift', 'test'] for a in self.calls))
+
+    def test_package_refuses_a_run_of_another_commit_tag_or_log(self):
+        for field, value in (('commit', 'b' * 40), ('tag', 'v1.2.2'), ('run', 1),
+                             ('status', 'failed'), ('log_sha256', '0' * 64)):
+            with self.subTest(field=field):
+                self.three_receipts()
+                path = self.root / 'build/release-gate/test-3.json'
+                data = json.loads(path.read_text())
+                data[field] = value
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(RuntimeError, 'test run 3'):
+                    self.split_gate().package()
+                self.assert_no_package_or_publication()
+
+    def test_history_identity_is_checked_before_any_test_runs(self):
+        normal_runner = self.runner
+        def refusing(args, log=None):
+            if 'Scripts/check-identity.py' in args:
+                raise subprocess.CalledProcessError(1, args)
+            return normal_runner(args, log)
+        with self.assertRaises(subprocess.CalledProcessError):
+            gate.Gate(self.root, 'v1.2.3', refusing, self.developer).execute()
+        self.assertFalse(any(a[:3] == ['xcrun', 'swift', 'test'] for a in self.calls))
+
+    def test_publication_refuses_a_run_of_another_commit(self):
+        data = self.receipt_fixture()
+        data['swiftpm'][1]['commit'] = 'b' * 40
+        (self.root / 'build/release-gate/gate.json').write_text(json.dumps(data))
+        (self.root / 'dist/Shrike.provenance.json').write_text(json.dumps(data))
+        with self.assertRaisesRegex(RuntimeError, 'three passing full tests'):
+            publisher.publish(self.root, 'v1.2.3', self.runner)
+        self.assertFalse(any(a[0] == 'gh' for a in self.calls))
+
     def receipt_fixture(self):
         work = self.root / 'build/release-gate'
         work.mkdir(parents=True)
@@ -271,7 +344,7 @@ class ReleaseGateTests(unittest.TestCase):
         for attempt in (1, 2, 3):
             log = work / f'swift-test-{attempt}.log'
             log.write_text('offline harness fixture\n')
-            runs.append({'run': attempt, 'status': 'passed', 'log_sha256': gate.digest(log)})
+            runs.append({'run': attempt, 'status': 'passed', 'commit': SHA, 'log_sha256': gate.digest(log)})
         package = work / 'release-package.log'
         package.write_text('offline package evidence fixture\n')
         (work / 'changes.md').write_text('Harness fixture only\n')
@@ -411,33 +484,53 @@ class ReleaseGateTests(unittest.TestCase):
 
     def jobs(self, text):
         # Splits a workflow into {job name: text} at the two-space job headers.
-        parts = re.split(r'^  ([a-z]+):\n', text.split('\njobs:\n', 1)[1], flags=re.M)
+        parts = re.split(r'^  ([a-z][a-z0-9-]*):\n', text.split('\njobs:\n', 1)[1], flags=re.M)
         return dict(zip(parts[1::2], parts[2::2]))
 
     def test_release_workflow_splits_read_only_gate_from_write_only_publish(self):
         text = (SCRIPTS.parent / '.github/workflows/release.yml').read_text()
         self.assertIn('\npermissions:\n  contents: read\n', text.split('\njobs:\n')[0])
         jobs = self.jobs(text)
-        self.assertEqual(list(jobs), ['gate', 'publish', 'pages'])
-        gate_job, publish_job, pages_job = jobs['gate'], jobs['publish'], jobs['pages']
+        self.assertEqual(list(jobs), ['tests', 'gate', 'publish', 'attest'])
+        tests_job, gate_job, publish_job, attest_job = jobs.values()
+        # Three runs side by side, none of them allowed to be skipped over.
+        self.assertIn('run: [1, 2, 3]', tests_job)
+        self.assertIn('--test-run ${{ matrix.run }}', tests_job)
+        self.assertNotIn('contents: write', tests_job)
+        self.assertIn('needs: tests', gate_job)
         self.assertNotIn('contents: write', gate_job)
         self.assertIn('contents: read', gate_job)
-        self.assertIn('python3 Scripts/release-gate.py', gate_job)
+        self.assertIn('python3 Scripts/release-gate.py "$TAG" --package', gate_job)
         self.assertNotIn('publish-release.py', gate_job)
         self.assertIn('needs: gate', publish_job)
         self.assertIn('contents: write', publish_job)
         self.assertIn('python3 Scripts/publish-release.py', publish_job)
+        self.assertNotIn('id-token', publish_job)
         for forbidden in ('release-gate.py', 'xcodebuild', 'swift test', 'brew '):
             self.assertNotIn(forbidden, publish_job)
-        self.assertIn('needs: publish', pages_job)
-        self.assertNotIn('contents: write', pages_job)
-        # Every checkout drops the token; the gate hands files over by artifact only.
+        self.assertIn('needs: publish', attest_job)
+        self.assertNotIn('contents: write', attest_job)
+        for name in ('gate', 'publish'):
+            self.assertNotRegex(jobs[name], r'(?m)^    if:', name)
+        # Every checkout drops the token; files travel between jobs as artifacts only.
         for name, body in jobs.items():
             if 'actions/checkout' in body:
                 self.assertIn('persist-credentials: false', body, name)
         self.assertIn('release-handoff', gate_job)
         self.assertIn('release-handoff', publish_job)
         self.assertIn('SHRIKE_SMOKE_LAUNCH', gate_job)
+
+    def test_ci_packages_within_budget_and_launches_on_older_and_intel_runners(self):
+        ci = (SCRIPTS.parent / '.github/workflows/ci.yml').read_text()
+        jobs = self.jobs(ci)
+        self.assertIn('Scripts/make-package.sh --adhoc', jobs['package'])
+        self.assertIn('needs: package', jobs['launch'])
+        self.assertIn('runner: [macos-15, macos-15-intel, macos-26]', jobs['launch'])
+        # Only the Intel runner may pass without having drawn a photo.
+        self.assertIn('"$status" = 4 ] && [ "$RUNNER_LABEL" = macos-15-intel ]', jobs['launch'])
+        self.assertIn('Scripts/smoke-launch.sh', jobs['launch'])
+        self.assertIn('Scripts/check-identity.py', jobs['test'])
+        self.assertIn('fetch-depth: 0', jobs['test'])
 
     def test_workflows_pin_actions_by_commit_and_pages_waits_for_the_release(self):
         workflows = SCRIPTS.parent / '.github/workflows'
@@ -453,7 +546,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertTrue((workflows / 'ci.yml').is_file())
         ci = (workflows / 'ci.yml').read_text()
         for needed in ('swift test', 'check-site.sh', 'make-changelog-page.mjs --check',
-                       '-configuration Release', 'install-xcodegen.sh'):
+                       'make-package.sh', 'install-xcodegen.sh'):
             self.assertIn(needed, ci)
         self.assertNotIn('contents: write', ci)
         # The public repo has no internal notes folder and its gate forbids naming it, so the public-tree gate
@@ -467,6 +560,18 @@ class ReleaseGateTests(unittest.TestCase):
                 gate.Gate(self.root, 'v1.2.3', developer=self.developer).command(
                     [sys.executable, '-c', 'import time; print("start", flush=True); time.sleep(60)'], log)
         self.assertIn('start', log.read_text())
+
+    def test_smoke_proof_needs_finished_signposts_not_category_names(self):
+        script = (SCRIPTS / 'smoke-launch.sh').read_text()
+        function = script[script.index('has_signpost() {'):script.index('check_target() {')]
+        def found(line, name):
+            return subprocess.run(['bash', '-c', function + 'has_signpost "$1" "$2"', 'bash', line, name]).returncode == 0
+        line = 'Sp Shrike[1:a] [app.shrike:{}] [spid 0x1, process, {}] {}'
+        self.assertTrue(found(line.format('launch', 'event', 'firstImageFrame'), 'firstImageFrame'))
+        for name in ('thumbnail', 'folderHydrate'):
+            self.assertTrue(found(line.format('thumbnail', '  end', name + ': <private>'), name))
+            self.assertFalse(found(line.format('thumbnail', 'begin', name + ': <private>'), name))
+        self.assertFalse(found(line.format('thumbnail', '  end', 'initFailed: <private>'), 'thumbnail'))
 
     def test_smoke_launch_runs_only_when_requested_and_after_the_package(self):
         text = (SCRIPTS / 'release-gate.py').read_text()

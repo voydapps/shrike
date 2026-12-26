@@ -66,6 +66,7 @@ final class ViewerContextMenu: NSObject, NSMenuDelegate {
         }
     }
 
+#if DEBUG
     /// Builds and refreshes the menu as if it were about to open (tests).
     func prepareForTesting() {
         menuNeedsUpdate(menu)
@@ -73,6 +74,7 @@ final class ViewerContextMenu: NSObject, NSMenuDelegate {
         menuNeedsUpdate(moveToMenu)
         if let editors { editors.menuNeedsUpdate(editors.menu) }
     }
+#endif
 
     // MARK: Build
 
@@ -152,8 +154,10 @@ final class ViewerContextMenu: NSObject, NSMenuDelegate {
 
     // MARK: Test seams
 
+#if DEBUG
     var copyToMenuForTesting: NSMenu { copyToMenu }
     var moveToMenuForTesting: NSMenu { moveToMenu }
+#endif
 }
 
 extension ViewerWindow {

@@ -35,11 +35,10 @@ enum MenuKeyHints {
         item.keyEquivalentModifierMask = binding.modifiers
     }
 
+#if DEBUG
     /// The title of the item (nothing is drawn into it any more).
     static func baseTitle(of item: NSMenuItem) -> String { item.title }
-
-    /// The hint badge text of an item, if it has one.
-    static func badgeText(of item: NSMenuItem) -> String? { item.badge?.stringValue }
+#endif
 
     /// Gives the items of `menu` and its submenus their hint badge. Items with a
     /// real `keyEquivalent` keep it and get no badge; a stale badge is removed.

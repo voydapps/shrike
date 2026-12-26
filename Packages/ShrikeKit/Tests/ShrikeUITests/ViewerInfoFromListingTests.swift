@@ -2,10 +2,10 @@
 //  ViewerInfoFromListingTests.swift
 //  ShrikeUITests
 //
-//  The viewer's Info panel fills Size, Modified and Dimensions in the same
-//  turn as the photo change when the paired Browser's listing knows them;
-//  the header read off the main thread then confirms or corrects them.
-//  Without a listing the rows fill when the read lands; a read for a photo
+//  The viewer's Info panel: the first photo's rows are filled at once from what
+//  the paired Browser's listing knows. At a photo change the old rows stay
+//  until the header read (off the main thread) lands; after `staleLimit` the
+//  listing's values are filled in and the others go unseen. A read for a photo
 //  no longer shown is dropped.
 //
 
@@ -44,13 +44,23 @@ final class ViewerInfoFromListingTests: XCTestCase {
     }
 
     private func value(_ panel: InspectorPanel, _ label: String) -> String? {
-        panel.modelForTesting.facts.file.first { $0.label == label }?.value
+        panel.modelForTesting.facts.file.first { $0.label == label }.map { $0.hidden ? " " : $0.value }
     }
 
     private func panel() -> InspectorPanel {
         let panel = InspectorPanel()
         panel.headerReadsEnabled = true
         return panel
+    }
+
+    /// The blank / listing values come after `staleLimit`.
+    private func assertDimensions(_ panel: InspectorPanel, _ expected: String, _ message: String,
+                                  file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = Date().addingTimeInterval(5)
+        while value(panel, "Dimensions") != expected, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(value(panel, "Dimensions"), expected, message, file: file, line: line)
     }
 
     func testListingFillsTheRowsInTheSameTurnAndTheReadCorrectsThem() async throws {
@@ -124,15 +134,21 @@ final class ViewerInfoFromListingTests: XCTestCase {
         panel.updateForURL(a)
         XCTAssertEqual(value(panel, "Dimensions"), "4000 × 3000", "the first photo's rows come with it")
         panel.addListingFacts([a: first, b: second], generation: generation)
+        await panel.waitForInfo()
+        // The next photo's read is held: after the limit the listing's values show.
+        panel.staleLimit = .zero
+        let gate = ReadGate()
+        panel.readGateForTesting = { _ in await gate.wait() }
         panel.updateForURL(b)
-        XCTAssertEqual(value(panel, "Dimensions"), "6000 × 4000", "the next photo fills from the landed walk")
+        await assertDimensions(panel, "6000 × 4000", "the next photo fills from the landed walk")
         // A newer listing: the older walk's facts are not used.
         let old = panel.setListingFacts([a: first])
         let newer = panel.setListingFacts([a: first])
         XCTAssertNotEqual(old, newer)
         panel.addListingFacts([a: first, b: second], generation: old)
         panel.updateForURL(a); panel.updateForURL(b)
-        XCTAssertNotEqual(value(panel, "Dimensions"), "6000 × 4000", "a stale walk is dropped")
+        await assertDimensions(panel, " ", "a stale walk is dropped")
+        await gate.open()
         await panel.waitForInfo()
     }
 
@@ -145,8 +161,13 @@ final class ViewerInfoFromListingTests: XCTestCase {
         panel.updateForURL(a)
         panel.reloadFileFacts()
         panel.addListingFacts([a: old, b: old], generation: generation)
+        await panel.waitForInfo()
+        panel.staleLimit = .zero
+        let gate = ReadGate()
+        panel.readGateForTesting = { _ in await gate.wait() }
         panel.updateForURL(b); panel.updateForURL(a)
-        XCTAssertNotEqual(value(panel, "Dimensions"), "4000 × 3000", "the reloaded photo's old listing value stays gone")
+        await assertDimensions(panel, " ", "the reloaded photo's old listing value stays gone")
+        await gate.open()
         await panel.waitForInfo()
         XCTAssertEqual(value(panel, "Dimensions"), "240 × 160")
     }
@@ -161,8 +182,14 @@ final class ViewerInfoFromListingTests: XCTestCase {
         panel.reloadFileFacts()
         await panel.waitForInfo()
         panel.updateForURL(other)
+        await panel.waitForInfo()
+        panel.staleLimit = .zero
+        let gate = ReadGate()
+        panel.readGateForTesting = { _ in await gate.wait() }
         panel.updateForURL(url)
-        XCTAssertEqual(value(panel, "Dimensions"), InspectorRows.emptyValue)
+        await assertDimensions(panel, " ", "the old listing value stays gone")
+        await gate.open()
+        await panel.waitForInfo()
     }
 
     // MARK: pass 3b - late rows without a listing do not move the panel

@@ -418,18 +418,24 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
         emitSpec()
     }
 
+#if DEBUG
     var _resetButton: NSButton { resetButton }
+#endif
 
     private func updatePreviewLabel() {
         defer { onDraftChanged?() }
         applyButton.isEnabled = pendingSpec != nil
         let sw = Int(sourcePixelSize.width)
         let sh = Int(sourcePixelSize.height)
-        let output = currentSpec().flatMap { effectiveSize(for: $0) }
+        let output = typedSpec(afterEditing: nil).flatMap { effectiveSize(for: $0) }
         let tw = output.map { Int($0.width) } ?? 0
         let th = output.map { Int($0.height) } ?? 0
         guard sw > 0, sh > 0 else {
             previewLabel.stringValue = "—"
+            return
+        }
+        if let output, ResizeLimit.isExceeded(output, source: sourcePixelSize) {
+            previewLabel.stringValue = ResizeLimit.text(output, source: sourcePixelSize)
             return
         }
         previewLabel.stringValue = Self.previewText(source: CGSize(width: sw, height: sh), width: tw, height: th)
@@ -449,7 +455,15 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
 
     var projectedSpec: ResizeSpec? { spec(afterEditing: editedField) }
 
+    /// nil also when the result would be over the size limit, so neither
+    /// Apply nor a save picks it up.
     private func spec(afterEditing field: DraftField?) -> ResizeSpec? {
+        guard let spec = typedSpec(afterEditing: field) else { return nil }
+        if let output = effectiveSize(for: spec), ResizeLimit.isExceeded(output, source: sourcePixelSize) { return nil }
+        return spec
+    }
+
+    private func typedSpec(afterEditing field: DraftField?) -> ResizeSpec? {
         guard let dimensions = dimensions(afterEditing: field) else { return nil }
         return ResizeSpec(width: dimensions.width, height: dimensions.height,
                           interpolation: interpolation, preventUpscale: preventUpscale)
@@ -457,6 +471,7 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
 
     // MARK: - Test seams
 
+#if DEBUG
     internal var _widthField: NSTextField { widthField }
     internal var _heightField: NSTextField { heightField }
     internal var _percentField: NSTextField { percentField }
@@ -465,6 +480,7 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
     internal var _maintainCheckbox: NSButton { maintainCheckbox }
     internal var _preventUpscaleCheckbox: NSButton { preventUpscaleCheckbox }
     internal var _previewLabel: NSTextField { previewLabel }
+#endif
 
     /// Pure round-trip helper — tests use this to confirm the popup
     /// index ↔ `Interpolation` mapping.
@@ -478,6 +494,7 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
         }
     }
 
+#if DEBUG
     static func popupIndex(for interpolation: Interpolation) -> Int {
         switch interpolation {
         case .lanczos:  return 0
@@ -486,4 +503,5 @@ final class ResizePanel: NSView, NSTextFieldDelegate {
         case .nearest:  return 3
         }
     }
+#endif
 }

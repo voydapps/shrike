@@ -41,8 +41,7 @@ final class ShareSubmenu: NSObject, NSMenuDelegate {
         menu.delegate = self
     }
 
-    /// The parent row. Call `refreshParent()` when its menu opens (or
-    /// make this object that menu's delegate with `ownsParentMenu`).
+    /// The parent row. Call `refreshParent()` when its menu opens.
     func makeParentItem() -> NSMenuItem {
         let parent = NSMenuItem(title: Self.title, action: nil, keyEquivalent: "")
         parent.representedObject = ShrikeCommand.share.rawValue
@@ -60,20 +59,10 @@ final class ShareSubmenu: NSObject, NSMenuDelegate {
         parent.isEnabled = hasFiles
     }
 
-    /// Parent menus without a delegate of their own (the Browser's
-    /// right-click menu) let this object refresh the row.
-    func ownParentMenu(_ parentMenu: NSMenu) {
-        parentMenu.delegate = self
-    }
-
     // MARK: NSMenuDelegate
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === self.menu {
-            Self.fill(menu, urls: files(), target: self)
-        } else {
-            refreshParent()
-        }
+        Self.fill(menu, urls: files(), target: self)
     }
 
     /// One row per service, with its system icon and title.

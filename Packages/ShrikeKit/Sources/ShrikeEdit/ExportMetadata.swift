@@ -61,21 +61,68 @@ enum ExportMetadata {
         for case let tag as CGImageMetadataTag in (CGImageMetadataCopyTags(copy) as? [Any]) ?? [] {
             guard let prefix = CGImageMetadataTagCopyPrefix(tag) as String?,
                   let name = CGImageMetadataTagCopyName(tag) as String? else { continue }
+            let path = "\(prefix):\(name)" as CFString
             if isLocationTag(prefix: prefix, name: name) {
-                CGImageMetadataRemoveTagWithPath(copy, nil, "\(prefix):\(name)" as CFString)
+                CGImageMetadataRemoveTagWithPath(copy, nil, path)
+            } else if let cleaned = withoutLocationFields(tag) {
+                // A position can sit inside a structure or a list. ImageIO
+                // crashes when such a field is removed by its path, so the
+                // whole entry is written again without it.
+                CGImageMetadataRemoveTagWithPath(copy, nil, path)
+                CGImageMetadataSetTagWithPath(copy, nil, path, cleaned)
             }
         }
         return copy
     }
 
+    /// `tag` rebuilt without the location fields nested in it; nil when it
+    /// holds none.
+    private static func withoutLocationFields(_ tag: CGImageMetadataTag) -> CGImageMetadataTag? {
+        var changed = false
+        func clean(_ value: Any) -> Any? {
+            let child = value as CFTypeRef
+            guard CFGetTypeID(child) == CGImageMetadataTagGetTypeID() else { return value }
+            let tag = child as! CGImageMetadataTag
+            if let prefix = CGImageMetadataTagCopyPrefix(tag) as String?,
+               let name = CGImageMetadataTagCopyName(tag) as String?,
+               isLocationTag(prefix: prefix, name: name) {
+                changed = true
+                return nil
+            }
+            return withoutLocationFields(tag).map { changed = true; return $0 } ?? tag
+        }
+        let rebuilt: Any
+        switch CGImageMetadataTagCopyValue(tag) as Any {
+        case let fields as [String: Any]: rebuilt = fields.compactMapValues(clean)
+        case let items as [Any]: rebuilt = items.compactMap(clean)
+        default: return nil
+        }
+        guard changed, let namespace = CGImageMetadataTagCopyNamespace(tag),
+              let prefix = CGImageMetadataTagCopyPrefix(tag),
+              let name = CGImageMetadataTagCopyName(tag) else { return nil }
+        return CGImageMetadataTagCreate(namespace, prefix, name, CGImageMetadataTagGetType(tag),
+                                        rebuilt as CFTypeRef)
+    }
+
     /// GPS coordinates and the XMP place fields.
     static func isLocationTag(prefix: String, name: String) -> Bool {
-        if name.hasPrefix("GPS") { return true }                           // exif:GPSLatitude, …
+        if isPositionName(name) { return true }
         switch prefix {
         case "photoshop": return ["City", "State", "Country"].contains(name)
         case "Iptc4xmpCore": return name == "Location" || name == "CountryCode"
         case "Iptc4xmpExt": return name.hasPrefix("Location")              // LocationShown / LocationCreated
         default: return false
         }
+    }
+
+    /// A field that holds a position, whatever namespace and capitals it uses.
+    static func isPositionName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        // Exposure terms, not places.
+        if lower.contains("isospeedlatitude") || lower.contains("exposurelatitude") { return false }
+        if ["latitude", "longitude", "altitude"].contains(where: lower.contains) { return true }
+        // "gps" as a word of its own, so that e.g. "LoggingPath" stays.
+        return lower.hasPrefix("gps") || lower.contains("_gps") || lower.contains("-gps")
+            || name.contains("GPS") || name.contains("Gps")
     }
 }

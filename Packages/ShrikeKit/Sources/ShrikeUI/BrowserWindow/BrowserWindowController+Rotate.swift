@@ -16,6 +16,7 @@ import ShrikeIO
 /// Presses waiting for their write: one set of files, the ops in order.
 struct BrowserPendingOrientation: Equatable {
     let urls: [URL]
+    let seen: OrientationWrites.Seen
     var ops: [OrientationOp]
     var net: ExifOrientation { ops.reduce(.up) { $0.applying($1) } }
 }
@@ -24,20 +25,28 @@ extension BrowserWindowController {
 
     /// ⌘L / ⌘R / ⇧⌘R and the flips on the selection.
     func orientSelection(_ op: OrientationOp) {
-        let urls = contentController.selectedItems.map(\.url).filter(\.isFileURL)
+        let selected = contentController.selectedItems.map(\.url).filter(\.isFileURL)
+        guard !selected.isEmpty else { return }
+        // On their way to the Trash, a turn could only fail. A photo being
+        // moved or renamed is turned at its new place, without a word.
+        let urls = selected.filter { !OrientationWrites.isGoingToTrash($0) }
+        if urls.count < selected.count {
+            toast(RotateCopy.goingToTrash(selected.filter { !urls.contains($0) }.map(\.lastPathComponent)))
+        }
         guard !urls.isEmpty else { return }
         Culling.announce(RotateCopy.announcement(op))
-        let writable = services.backupStore == nil ? [] : urls.filter { LosslessRotator.isSupported($0) }
+        let writable = services.backupStore == nil ? [] : urls.filter { OrientationWrites.canTurn($0) }
         if writable.count < urls.count {
             if case .rotate = op { toast(RotateCopy.browserSkipped) } else { toast(RotateCopy.browserSkippedFlip) }
         }
         guard !writable.isEmpty else { return }
-        if var pending = pendingOrientation, pending.urls == writable {
+        let seen = OrientationWrites.Seen(at: listedAt, isPicture: false)
+        if var pending = pendingOrientation, pending.urls == writable, pending.seen == seen {
             pending.ops.append(op)
             pendingOrientation = pending
         } else {
             flushPendingOrientation()
-            pendingOrientation = BrowserPendingOrientation(urls: writable, ops: [op])
+            pendingOrientation = BrowserPendingOrientation(urls: writable, seen: seen, ops: [op])
         }
         orientationTimer?.cancel()
         orientationTimer = Task { @MainActor [weak self] in
@@ -56,34 +65,46 @@ extension BrowserWindowController {
         let writes = ViewerWindow.writeOps(for: pending.net)
         guard !writes.isEmpty, let store = services.backupStore else { return }
         let rotator = LosslessRotator(backupStore: store)
-        let previous = orientationWriteChain
         let allFlips = pending.ops.allSatisfy { if case .rotate = $0 { return false }; return true }
         orientationWritesInFlight += 1
-        orientationWriteChain = Task { @MainActor [weak self] in
+        orientationWriteChain = OrientationWrites.joined(orientationWriteChain, OrientationWrites.rotate(pending.urls, owner: self) { [weak self] entry in
             defer { self?.orientationWritesInFlight -= 1 }
-            await previous?.value
             self?.watcherScope.ignore(paths: pending.urls, for: .seconds(2))
-            var steps: [(URL, FileVersionStep)] = []
-            var failed: [URL] = []
+            var steps: [FileVersionStep] = []
             for url in pending.urls {
-                var results: [LosslessRotateResult] = []
-                do {
-                    for op in writes { results.append(try await rotator.apply(op, to: url)) }
-                    steps.append((url, FileVersionStep(record: results[0].backup)))
-                } catch {
-                    if let first = results.first { _ = try? await rotator.undo(first) }
-                    failed.append(url)
+                let step = FileVersionStep(record: nil, url)
+                let turned = await OrientationWrites.turn(url, writes, seen: pending.seen, with: rotator, in: entry, host: self?.busyHost) {
+                    if $0 != url { self?.watcherScope.ignore(paths: [$0], for: .seconds(2)) }
                 }
+                switch turned {
+                case .written(let now, let first):
+                    step.record = first.backup
+                    step.url = now
+                case .inTrash:
+                    step.problem = RotateCopy.inTrash(url.lastPathComponent)
+                    step.isInTrash = true
+                case .failed(let error): step.problem = RotateCopy.failed(url.lastPathComponent, error: error)
+                }
+                steps.append(step)
             }
             guard let self else { return }
-            self.fileVersionsLanded(urls: steps.map(\.0))
-            if !steps.isEmpty {
-                self.registerFileVersionUndo(steps, actionName: allFlips ? "Flip" : "Rotate")
-            }
-            if let first = failed.first {
-                self.toast(RotateCopy.failed(first.lastPathComponent), kind: .error)
-            }
+            let done = steps.filter { $0.problem == nil }
+            self.fileVersionsLanded(urls: done.compactMap(\.url))
+            if !done.isEmpty { self.registerFileVersionUndo(done, actionName: allFlips ? "Flip" : "Rotate") }
+            self.tell(steps, "photos weren't rotated")
+        })
+    }
+
+    private func tell(_ steps: [FileVersionStep], _ what: String) {
+        var problems: [String] = [], inTrash: [URL] = []
+        for step in steps {
+            guard let problem = step.problem else { continue }
+            problems.append(problem)
+            if step.isInTrash, let url = step.url { inTrash.append(url) }
         }
+        guard let told = RotateCopy.several(problems, of: steps.count, what) else { return }
+        toast(told, kind: .error)
+        if inTrash.count == problems.count { toastHost.inTrash = inTrash }
     }
 
     /// Waits for every pending and running write (tests, quit).
@@ -96,7 +117,8 @@ extension BrowserWindowController {
 
     /// Thumbnails (and a paired viewer) refresh when the writes land
     /// (rotate, flip, revert, and their undo).
-    func fileVersionsLanded(urls: [URL]) {
+    /// `isTold`: the other windows know already.
+    func fileVersionsLanded(urls: [URL], isTold: Bool = false) {
         guard !urls.isEmpty else { return }
         photoInfoCache.invalidate(urls)
         let cache = services.thumbnailCache
@@ -104,40 +126,45 @@ extension BrowserWindowController {
             for url in urls { await cache.evict(url: url) }
             self?.fileContentsChanged(urls)
         }
-        for url in urls { pairedViewer?.didChangeFileOnDisk(url, fit: false) }
+        for url in urls { pairedViewer?.didChangeFileOnDisk(url, fit: false, tells: false) }
+        // Once for all: each message looks through whole lists.
+        if !isTold { SwappedPhotos.announce(urls) }
     }
 
     /// One undo step for the whole selection: restore every kept copy.
     /// Each restore returns the record redo needs.
-    func registerFileVersionUndo(_ steps: [(URL, FileVersionStep)], actionName: String) {
+    func registerFileVersionUndo(_ steps: [FileVersionStep], actionName: String) {
         guard let undo = window?.undoManager else { return }
-        undo.registerUndo(withTarget: self) { target in
+        undo.registerUndo(withTarget: steps[0]) { [weak self, steps] _ in
             MainActor.assumeIsolated {
-                let inverse = steps.map { ($0.0, FileVersionStep()) }
-                target.registerFileVersionUndo(inverse, actionName: actionName)
-                target.restoreVersions(from: steps, into: inverse)
+                guard let self, let undo = self.window?.undoManager else { return }
+                let inverse = steps.map { FileVersionStep(record: nil, $0.url) }, isUndo = undo.isUndoing
+                self.registerFileVersionUndo(inverse, actionName: actionName)
+                self.restoreVersions(from: steps, into: inverse, again: isUndo ? actionName : nil)
             }
         }
         undo.setActionName(actionName)
     }
 
-    private func restoreVersions(from steps: [(URL, FileVersionStep)], into inverse: [(URL, FileVersionStep)]) {
+    /// `again`: the name of the Undo, to be kept for the photos whose disk is away.
+    private func restoreVersions(from steps: [FileVersionStep], into inverse: [FileVersionStep], again: String?) {
         guard let store = services.backupStore else { return }
-        let previous = orientationWriteChain
-        let urls = steps.map(\.0)
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
-            self?.watcherScope.ignore(paths: urls, for: .seconds(2))
-            var failedName: String?
-            for ((url, step), (_, out)) in zip(steps, inverse) {
-                await step.task?.value
-                guard let record = step.record else { failedName = url.lastPathComponent; continue }
-                do { out.record = try await store.restore(record) } catch { failedName = url.lastPathComponent }
+        let urls = steps.compactMap(\.url)
+        let task = OrientationWrites.rotate(urls, owner: self) { [weak self] entry in
+            var places: [URL] = [], left: [FileVersionStep] = []
+            for index in urls.indices {
+                if let at = await OrientationWrites.restore(steps[index], urls[index], into: inverse[index], from: store, in: entry, host: self?.busyHost, scope: self?.watcherScope) { places.append(at) }
+                else if inverse[index].isAway { left.append(steps[index]) }
             }
-            self?.fileVersionsLanded(urls: urls)
-            if let failedName { self?.toast(SaveCopy.undoFailed(failedName), kind: .error) }
+            self?.fileVersionsLanded(urls: places)
+            if places.isEmpty {
+                // Nothing was done, so there is nothing to do again.
+                self?.window?.undoManager?.removeAllActions(withTarget: inverse[0])
+            }
+            if let again, !left.isEmpty { self?.registerFileVersionUndo(left, actionName: again) }
+            self?.tell(inverse, "changes weren't undone")
         }
-        for (_, out) in inverse { out.task = task }
-        orientationWriteChain = task
+        for out in inverse { out.task = task }
+        orientationWriteChain = OrientationWrites.joined(orientationWriteChain, task)
     }
 }

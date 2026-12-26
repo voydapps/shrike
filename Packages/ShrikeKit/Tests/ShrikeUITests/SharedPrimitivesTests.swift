@@ -151,7 +151,7 @@ final class SharedPrimitivesTests: XCTestCase {
                        "Moved 12 items to the Trash.")
         let readOnly = FileOpsError.readOnlyVolume(URL(fileURLWithPath: "/Volumes/SD"))
         XCTAssertEqual(FileActionCopy.trashFailed(group("x.jpg"), error: readOnly),
-                       "Couldn't move “x.jpg” to the Trash — the volume is read-only.")
+                       "Couldn't move “x.jpg” to the Trash — the disk is read-only.")
         XCTAssertEqual(FileActionCopy.putBack(original: group("a.jpg"), restored: group("a 2.jpg")),
                        "Put back as “a 2.jpg”.")
         XCTAssertEqual(ViewerWindow.edgeCopy(.next, current: "Day 1", target: "Day 2"),

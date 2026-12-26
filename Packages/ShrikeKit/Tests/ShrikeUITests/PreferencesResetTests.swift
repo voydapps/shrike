@@ -78,9 +78,6 @@ final class PreferencesResetTests: XCTestCase {
         Prefs.thumbnailSizePt = 256                  // Thumbnails
         Prefs.maxDisplayLongEdge = 8192              // Performance
         Prefs.viewerBackgroundAlwaysBlack = false    // Advanced
-        Prefs.externalEditors = [                    // External editors
-            ExternalEditorSlot(name: "X", bundleIdentifierOrPath: "/A.app", shortcut: nil)
-        ]
         Prefs.shortcutPreset = .fastStoneCompat      // Shortcuts
 
         PreferencesTab.general.resetToDefaults()
@@ -92,7 +89,6 @@ final class PreferencesResetTests: XCTestCase {
         XCTAssertEqual(Prefs.thumbnailSizePt, 256)
         XCTAssertEqual(Prefs.maxDisplayLongEdge, 8192)
         XCTAssertFalse(Prefs.viewerBackgroundAlwaysBlack)
-        XCTAssertEqual(Prefs.externalEditors.count, 1)
         XCTAssertEqual(Prefs.shortcutPreset, .fastStoneCompat)
     }
 
@@ -109,18 +105,6 @@ final class PreferencesResetTests: XCTestCase {
         // General's key should NOT be touched by a Thumbnails-only reset.
         XCTAssertTrue(Prefs.showHiddenFiles,
                       "Thumbnails reset must not touch General keys")
-    }
-
-    @MainActor
-    func testPerformanceReset_clearsOnlyMaxDisplayLongEdge() {
-        Prefs.maxDisplayLongEdge = 8192
-        Prefs.viewerBackgroundAlwaysBlack = false  // Advanced key
-
-        PreferencesTab.performance.resetToDefaults()
-
-        XCTAssertEqual(Prefs.maxDisplayLongEdge, 4096)
-        XCTAssertFalse(Prefs.viewerBackgroundAlwaysBlack,
-                       "Performance reset must not touch Advanced keys")
     }
 
     @MainActor
@@ -151,11 +135,8 @@ final class PreferencesResetTests: XCTestCase {
     }
 
     @MainActor
-    func testExternalEditorsReset_clearsRegistryAndOldList() throws {
+    func testExternalEditorsReset_clearsRegistry() throws {
         let defaults = ShrikeDefaults.store
-        Prefs.externalEditors = [
-            ExternalEditorSlot(name: "X", bundleIdentifierOrPath: "/A.app", shortcut: nil)
-        ]
         let registry = ExternalEditorRegistry(defaults: defaults)
         ExternalEditors.registry = registry
         defer { ExternalEditors.resetRegistryForTesting() }
@@ -165,10 +146,8 @@ final class PreferencesResetTests: XCTestCase {
 
         PreferencesTab.externalEditors.resetToDefaults()
 
-        XCTAssertTrue(Prefs.externalEditors.isEmpty)
         XCTAssertTrue(registry.editors.isEmpty, "the live registry is cleared too")
         XCTAssertNil(defaults.object(forKey: ExternalEditorRegistry.defaultsKey))
-        XCTAssertNil(defaults.object(forKey: ExternalEditorRegistry.legacyDefaultsKey))
     }
 
     // MARK: - Global reset

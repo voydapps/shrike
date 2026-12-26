@@ -119,6 +119,7 @@ extension ViewerWindow {
         contentRoot.refreshReviewVisibility(); ChromeTypography.update(contentRoot)
         contentRoot.refreshEditPrimaryTypography(); refreshReviewRecord()
     }
+    @objc func photosSwapped(_ notification: Notification) { rereadRecords(of: SwappedPhotos.urls(notification)) }
     @objc private func reviewStorageChanged() { refreshReviewRecord(); loadCullingRecords() }
     func refreshReviewRecord() {
         guard Prefs.reviewControlsVisible else { return }

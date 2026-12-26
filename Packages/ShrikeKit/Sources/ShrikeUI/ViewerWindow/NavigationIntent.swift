@@ -38,7 +38,7 @@ import ShrikeCore
 /// A resolved navigation target — the index, total, and filename the
 /// overlay should display. Returned by the intent mutators so callers
 /// can paint the overlay in the same main-actor tick the key was pressed.
-public struct NavTarget: Sendable, Hashable {
+public struct NavTarget: Sendable, Equatable {
     public let index: Int
     public let total: Int
     public let filename: String
@@ -81,9 +81,11 @@ public final class NavigationIntent {
         return sources[index]
     }
 
+#if DEBUG
     public func currentSource() -> (any ImageSource)? {
         sourceAt(currentIndex)
     }
+#endif
 
     /// Resolve + commit an "advance by one" intent. Returns the new target,
     /// or nil if the list is empty. Advances wrap around to match
@@ -117,6 +119,7 @@ public final class NavigationIntent {
         return target(for: index)
     }
 
+#if DEBUG
     /// Build a `NavTarget` for the current cursor without mutating it.
     /// Used by the initial-image show path where the cursor has already
     /// been seeded by `setNavigation`.
@@ -124,6 +127,7 @@ public final class NavigationIntent {
         guard !sources.isEmpty else { return nil }
         return target(for: currentIndex)
     }
+#endif
 
     private func target(for index: Int) -> NavTarget {
         let filename = sources.indices.contains(index)

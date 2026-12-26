@@ -102,9 +102,9 @@ final class ExporterFileSafetyTests: XCTestCase {
     func testStaleTemporariesAreSweptButFreshOnesStay() throws {
         let folder = tmp.url.appendingPathComponent("sweep", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let stale = folder.appendingPathComponent(".old.shrikeedit.AAAA.jpg.tmp")
-        let legacy = folder.appendingPathComponent("old.shrikeedit.BBBB.jpg.tmp")
-        let fresh = folder.appendingPathComponent(".new.shrikeedit.CCCC.jpg.tmp")
+        let stale = folder.appendingPathComponent(".old.shrikeedit.\(UUID().uuidString).jpg.tmp")
+        let legacy = folder.appendingPathComponent("old.shrikeedit.\(UUID().uuidString).jpg.tmp")
+        let fresh = folder.appendingPathComponent(".new.shrikeedit.\(UUID().uuidString).jpg.tmp")
         let photo = folder.appendingPathComponent("photo.jpg")
         for url in [stale, legacy, fresh, photo] { try Data([1]).write(to: url) }
         let longAgo = Date().addingTimeInterval(-2 * 3600)

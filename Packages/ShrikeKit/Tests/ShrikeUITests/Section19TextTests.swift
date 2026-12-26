@@ -111,12 +111,8 @@ final class Section19TextTests: XCTestCase {
         XCTAssertEqual(content.message, main); XCTAssertEqual(content.kind, .error)
     }
 
-    // 19.8 — measured, not estimated: report the real number, check the texts against it.
-    func testMeasuredBudgetAndSpecTextsFit() {
-        let four = ToastTextFit.characterBudget(lines: 4), two = ToastTextFit.characterBudget(lines: 2)
-        print("Section19TextTests: measured error-toast budget = \(four) characters in 4 lines, \(two) in 2")
-        XCTAssertGreaterThan(four, two)
-        XCTAssertGreaterThan(four, 150)
+    /// The longest texts are measured with the real font.
+    func testSpecTextsFit() {
         guard case .toast(let both)? = RenameRecoveryNotice.make(items: [], backupsNotSaved: 12, historyNotRestored: 12) else { return XCTFail() }
         XCTAssertTrue(ToastTextFit.fits(both, lines: 4, kind: .error), "8c fits in 4 lines")
         XCTAssertTrue(ToastTextFit.fits(BackupNotice.revertNotPossible, lines: 2, kind: .error))

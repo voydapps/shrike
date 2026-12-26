@@ -107,9 +107,12 @@ final class PrintTests: XCTestCase {
         let job = PrintController(pages: pages, printInfo: info, settingsStore: store)
         XCTAssertEqual(info.orientation, .portrait, "the page follows the photo")
         XCTAssertEqual(pageCount(job.view), 1)
-        job.decodeAll()
-        await job.waitForDecodes()
-        XCTAssertNotNil(job.store.image(at: 0))
+        job.startPreparing()
+        let ready = await job.prepare(on: nil)
+        let settled = await job.settle(ask: { _, _, _ in XCTFail("nothing to ask"); return nil })
+        XCTAssertTrue(ready && settled)
+        defer { job.finish() }
+        XCTAssertNotNil(job.view.photo(0))
         let page = job.view.rectForPage(1)
         XCTAssertGreaterThan(page.height, page.width, "portrait page")
         let rect = try XCTUnwrap(job.view.imageRect(forPage: 0))
@@ -139,7 +142,7 @@ final class PrintTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "shrike.print.scaling"), "fill")
         XCTAssertEqual(job.accessory.scalingValue, "fill", "the preview's KVO key follows")
         XCTAssertEqual(job.view.scaling, .fill)
-        XCTAssertTrue(job.accessory.keyPathsForValuesAffectingPreview().contains("revision"))
+        XCTAssertTrue(job.accessory.keyPathsForValuesAffectingPreview().contains("scalingValue"))
     }
 
     // MARK: A Browser selection of 3 → 3 pages
@@ -161,7 +164,10 @@ final class PrintTests: XCTestCase {
         let job = try XCTUnwrap(PrintController.lastForTesting)
         XCTAssertEqual(job.pages.map(\.name), ["a.jpg", "c.jpg", "d.jpg"])
         XCTAssertEqual(pageCount(job.view), 3)
-        await job.waitForDecodes()
+        await job.waitForPreparation()
+        let settled = await job.settle(ask: { _, _, _ in XCTFail("nothing to ask"); return nil })
+        XCTAssertTrue(settled)
+        defer { job.finish() }
         for page in 1...3 {
             XCTAssertNotNil(job.view.imageRect(forPage: page - 1))
             XCTAssertGreaterThan(job.view.dataWithPDF(inside: job.view.rectForPage(page)).count, 1000)

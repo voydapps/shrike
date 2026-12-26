@@ -122,6 +122,28 @@ extension ViewerWindow {
         }
     }
 
+    /// Reads the stars and flags of a few photos again (`SwappedPhotos`).
+    func rereadRecords(of urls: [URL]) {
+        guard !didTearDown else { return }
+        let keys = Array(Set(urls.compactMap { list.index(of: $0).flatMap { list[$0]?.primary } }))
+        guard !keys.isEmpty else { return }
+        let store = services.metadataStore
+        let token = cullingReadGuard.begin()
+        Task { @MainActor [weak self] in
+            let records = await store.records(for: keys)
+            guard let self, !self.didTearDown else { return }
+            // A key pressed while this read was under way is newer.
+            let merged = self.cullingReadGuard.merge(read: records, current: self.cullingRecords, since: token)
+            for key in keys { self.cullingRecords[key] = merged[key] ?? FileRecord() }
+            self.refreshPositionMarks(flash: false)
+            self.contentRoot.refreshFilmstripMarks()
+            self.refreshReviewRecord()
+            self.toolbar?.validateVisibleItems()
+            // The watcher keeps quiet about a Replace of Shrike's own.
+            await self.contentRoot.reloadChangedFilmstripThumbnails(self.services)
+        }
+    }
+
     /// First half of the batched read: ratings and flags. Returns the
     /// badge read to run next, or nil when the list changed meanwhile.
     private func applyRecordsRead(

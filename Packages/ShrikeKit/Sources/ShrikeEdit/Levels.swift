@@ -22,7 +22,7 @@ import Foundation
 // MARK: - Parameters
 
 /// One channel's five handles.
-public struct LevelsChannel: Sendable, Codable, Equatable, Hashable {
+public struct LevelsChannel: Sendable, Equatable {
     public var inBlack: UInt8
     public var inWhite: UInt8
     /// Midtones. 1.00 = identity; > 1 brightens (Photoshop convention).
@@ -69,7 +69,7 @@ public struct LevelsChannel: Sendable, Codable, Equatable, Hashable {
     }
 }
 
-public struct LevelsParams: Sendable, Codable, Equatable, Hashable {
+public struct LevelsParams: Sendable, Equatable {
     /// The "RGB" channel — applies first.
     public var master: LevelsChannel
     public var red: LevelsChannel
@@ -98,20 +98,6 @@ public struct LevelsParams: Sendable, Codable, Equatable, Hashable {
             return m.map { t[Int($0)] }
         }
         return (compose(red), compose(green), compose(blue))
-    }
-
-    /// 256 × 1 RGBA8 texels (R, G, B tables; A = 255) for the Metal
-    /// preview: sample at `(v * 255 + 0.5) / 256` per channel, on encoded
-    /// values, nearest filtering.
-    public func lutTextureBytes() -> [UInt8] {
-        let t = composedLUTs()
-        var out = [UInt8](repeating: 255, count: 256 * 4)
-        for i in 0..<256 {
-            out[i * 4] = t.red[i]
-            out[i * 4 + 1] = t.green[i]
-            out[i * 4 + 2] = t.blue[i]
-        }
-        return out
     }
 
     /// "Auto Color": per-channel black and white points at `clip` (0.1 %)
@@ -213,3 +199,9 @@ public enum LevelsTool {
         return out
     }
 }
+
+#if DEBUG
+// Nothing in the app writes an edit to a file; tests do, to compare.
+extension LevelsChannel: Codable {}
+extension LevelsParams: Codable {}
+#endif

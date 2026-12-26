@@ -13,6 +13,7 @@ import CoreGraphics
 /// Stateless crop helpers.
 public struct CropTool: Sendable {
 
+#if DEBUG
     /// Convert a pixel-space rect into a normalised `CropRect`.
     ///
     /// `imageSize` is the pixel size of the image the rect refers to.
@@ -30,6 +31,7 @@ public struct CropTool: Sendable {
         )
         return normalised.isValid ? normalised : .full
     }
+#endif
 
     /// Apply `crop` to `image`. Returns the input unchanged when the
     /// crop is identity, degenerate, or invalid — the renderer treats

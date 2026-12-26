@@ -565,6 +565,7 @@ final class CompareWindowTests: XCTestCase {
         browser.perform(.compare)
         let window = try XCTUnwrap(CompareWindow.current)
         window.fileOps = fakeOps()
+        await window.waitUntilSeen()
         window.focus(1)
         window.perform(try XCTUnwrap(key(SpecialKey.backspace, .command)))
         // Same turn: pane 2 moves past c.jpg (pane 3 shows it) to d.jpg.
@@ -590,6 +591,7 @@ final class CompareWindowTests: XCTestCase {
                                         services: services, origin: nil, frame: nil)
         defer { window.close() }
         window.fileOps = fakeOps()
+        await window.waitUntilSeen()
         window.trashFocused()
         XCTAssertEqual(names(window), ["b.jpg"], "the layout shrinks to one pane")
         await window.waitForPendingTrash()
@@ -608,6 +610,7 @@ final class CompareWindowTests: XCTestCase {
         browser.perform(.compare)
         let window = try XCTUnwrap(CompareWindow.current)
         window.fileOps = fakeOps()
+        await window.waitUntilSeen()
         window.focus(1)
         window.trashFocused()
         await window.waitForPendingTrash()
@@ -626,6 +629,7 @@ final class CompareWindowTests: XCTestCase {
                                                        truncated: false),
                                         services: services, origin: nil, frame: nil)
         defer { window.close() }
+        await window.waitUntilSeen()
         window.focus(1)
         window.perform(try XCTUnwrap(key("4")))
         await window.waitForCullingWrites()
@@ -821,5 +825,16 @@ final class CompareWindowTests: XCTestCase {
         }
         XCTAssertTrue(settled, "pane 2 shows the new photo at \(window.panes[1].view.imageView.pixelScale) (want 2.0)")
         XCTAssertEqual(lead.pixelScale, 2.0, accuracy: 0.01, "the other pane did not move")
+    }
+}
+
+extension CompareWindow {
+    /// Trash, stars and flag need a photo that is on the screen, or the words that it can't be opened.
+    func waitUntilSeen() async {
+        let deadline = Date().addingTimeInterval(8)
+        while !panes.allSatisfy({ $0.loadedURL != nil || $0.view.isShowingError }) {
+            if Date() > deadline { return XCTFail("no picture") }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 }

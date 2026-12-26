@@ -8,7 +8,8 @@
 //
 //  * COPIES: the real photo still exists under its own name (save `.shrikeedit.*.tmp`,
 //    rotate `.name.shrikerotate.UUID`, restore `.name.shrikerestore.UUID`, copy / cross-volume
-//    move `.name.shriketransfer.UUID`). `TemporaryFileSweeper` deletes those once they are
+//    move `.name.shriketransfer.UUID`), or a half-written contact sheet
+//    (`.name.shrikesheet.UUID`), which can be made again. `TemporaryFileSweeper` deletes those once they are
 //    an hour old.
 //  * THE ONLY COPY: a two-step rename (a case-only rename `.shrike-rename-UUID-name`, or Batch
 //    moving a photo out of the way `"<stem> shrike-tmp-XXXXXXXX"`) holds the photo under the
@@ -26,29 +27,27 @@ import ShrikeCore
 public enum TemporaryFileSweeper {
 
     private static let swept = OSAllocatedUnfairLock(initialState: Set<String>())
-    private static let copyMarkers = [".shrikerotate.", ".shrikerestore.", ".shriketransfer."]
+    private static let copyMarkers = [".shrikerotate.", ".shrikerestore.", ".shriketransfer.", ".shrikesheet."]
 
-    /// `.name.<marker>.<uuid><suffix>`, or without the name (`.<marker>.<uuid><suffix>`) when the
-    /// full form would pass the 255-byte name limit. The sweeper knows both forms.
+    /// `.name.<marker>.<uuid><suffix>`, or without the name (`.<marker>.<uuid><suffix>`) when the full form
+    /// comes near the limit of 255 bytes. The sweeper knows both forms. Not only at 255: ImageIO writes to a
+    /// name six letters longer than the one it is given, and one network disk fails from 254 on.
     public static func hiddenTempName(for name: String, marker: String, suffix: String = "") -> String {
         let uuid = UUID().uuidString
         let full = ".\(name).\(marker).\(uuid)\(suffix)"
-        return full.utf8.count <= 255 ? full : ".\(marker).\(uuid)\(suffix)"
+        return full.utf8.count <= 230 ? full : ".\(marker).\(uuid)\(suffix)"
     }
 
-    /// True for a hidden `.name.shrikerotate|shrikerestore|shriketransfer.<UUID>` file.
-    static func isCopyTemp(_ name: String) -> Bool {
-        guard name.hasPrefix(".") else { return false }
-        for marker in copyMarkers {
-            if let range = name.range(of: marker, options: .backwards),
-               UUID(uuidString: String(name[range.upperBound...])) != nil { return true }
+    /// True for a temp copy that Shrike made: one of its markers and a UUID, which every version wrote. Hidden, but for
+    /// the save temps of the oldest versions.
+    static func isOwn(_ name: String) -> Bool {
+        for marker in copyMarkers + [".shrikeedit."] {
+            guard let range = name.range(of: marker, options: .backwards) else { continue }
+            let tail = name[range.upperBound...], isSave = marker == ".shrikeedit."
+            if UUID(uuidString: String(tail.prefix(36))) != nil,
+               isSave ? tail.hasSuffix(".tmp") : tail.utf8.count == 36 && name.hasPrefix(".") { return true }
         }
         return false
-    }
-
-    /// True for the save temp `*.shrikeedit.<uuid>.<ext>.tmp`.
-    static func isSaveTemp(_ name: String) -> Bool {
-        name.hasSuffix(".tmp") && name.contains(".shrikeedit.")
     }
 
     /// Deletes temp COPIES in `folder` that are older than `age` (younger ones may belong to work in
@@ -63,13 +62,13 @@ public enum TemporaryFileSweeper {
             options: []) else { return }
         for url in entries {
             let name = url.lastPathComponent
-            guard isSaveTemp(name) || isCopyTemp(name) else { continue }
+            guard isOwn(name) else { continue }
             // A copy keeps its source's modification date, so the file looks old from the moment it is
             // made. The attribute-change date (when the file appeared here) is the honest age: use the
             // newer of the two.
             let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .attributeModificationDateKey])
             let born = [values?.contentModificationDate, values?.attributeModificationDate].compactMap { $0 }.max()
-            if let born, now.timeIntervalSince(born) > age { try? fm.removeItem(at: url) }
+            if let born, now.timeIntervalSince(born) > age { FileOps.removeOwn(url) }
         }
     }
 }
@@ -214,7 +213,7 @@ public final class RenameJournal: Sendable {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }
             .compactMap { try? JSONDecoder().decode(RenameJournalEntry.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.created < $1.created }
+            .coldSorted { $0.created < $1.created }
     }
 
     /// Entries a launch may handle: written before `startedBefore`, and not by a rename that is

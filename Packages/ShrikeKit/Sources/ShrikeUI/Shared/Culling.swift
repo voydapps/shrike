@@ -122,12 +122,14 @@ public final class CullingUndo {
     private static var lastWrite: Task<Void, Never>?
     static var beforeWriteForTesting: (@MainActor () async throws -> Void)?
 
+#if DEBUG
     static func waitForPendingWrites() async {
         while let task = lastWrite {
             await task.value
             if lastWrite == task { return }
         }
     }
+#endif
 
     public static func failureMessage(_ field: CullingField, error: any Error) -> String {
         "Couldn't save \(field == .rating ? "rating" : "flag"): \(error.localizedDescription)"
@@ -220,6 +222,9 @@ struct LateReadGuard {
         serial &+= 1
         for url in urls { writtenAt[url] = serial }
     }
+
+    /// The photos written after `token`.
+    func written(since token: Int) -> Set<URL> { Set(writtenAt.filter { $0.value > token }.keys) }
 
     /// `read`, except that URLs written after `token` keep `current`.
     func merge<Value>(read: [URL: Value], current: [URL: Value], since token: Int) -> [URL: Value] {

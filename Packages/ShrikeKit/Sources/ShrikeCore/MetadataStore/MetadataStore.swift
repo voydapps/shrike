@@ -2,14 +2,16 @@
 //  MetadataStore.swift
 //  ShrikeCore
 //
-//  Ratings, flags, recent folders. SQLite via GRDB.
+//  Ratings and flags. SQLite via GRDB.
 //
 //  Identity: user metadata is keyed by the file's canonical
 //  path (`CanonicalPath.key` — case-folded on case-insensitive volumes).
-//  Size and mtime are stored for information but are NOT part of the key,
-//  so an in-place save keeps the rating. Renames / moves done by Shrike call
-//  `rekey(from:to:)` (or `transfer(…, mode: .move)`); copies call
-//  `copyMetadata(from:to:)` (or `transfer(…, mode: .copy)`).
+//  Size and dates are NOT part of the key, so an in-place save keeps the
+//  rating. A row makes room only for a photo that provably is another one
+//  (SameFile.swift), and is then kept in `set_aside` (SetAside.swift).
+//  Renames / moves done by Shrike call `rekey(from:to:)` (or
+//  `transfer(…, mode: .move)`); copies call `copyMetadata(from:to:)` (or
+//  `transfer(…, mode: .copy)`); a Replace calls `willReplace(_:)` first.
 //
 //  Rating and flag are also mirrored into extended attributes on the file
 //  (`app.shrike.rating` = "0"…"5", `app.shrike.flag`
@@ -38,7 +40,6 @@ public struct MetadataPersistenceStatus: Sendable {
 
 public struct MetadataRecoveryResult: Sendable {
     public let metadataCount: Int
-    public let recentFolderCount: Int
 }
 
 // MARK: - Errors
@@ -69,7 +70,7 @@ public struct MetadataWriteResult: Sendable {
 }
 
 /// Header values used for sorting, cached per file version.
-public struct ImageHeaderInfo: Sendable, Hashable {
+public struct ImageHeaderInfo: Sendable, Equatable {
     /// EXIF DateTimeOriginal (with its offset when present).
     public var dateCaptured: Date?
     public var pixelWidth: Int?
@@ -102,8 +103,21 @@ public enum TransferMode: Sendable, Hashable {
 
 public actor MetadataStore {
 
-    private var writer: DatabaseQueue
-    private let writeFileAttributes: @Sendable () -> Bool
+    private(set) var writer: DatabaseQueue
+    let writeFileAttributes: @Sendable () -> Bool
+    private var headersPruned = false
+    /// Rated photos whose header is still to be read (`addProof`).
+    var proofQueue: [String: URL] = [:]
+    var proofTask: Task<Void, Never>?
+    /// Paths whose photo is being replaced (`willReplace`) until the new file is reported.
+    var replacing: Set<String> = []
+    /// What the user set for a photo while it was being replaced. It counts more than what the photo had before
+    /// (`withRatedMeanwhile`), and is forgotten when the Replace ends.
+    var ratedMeanwhile: [String: (rating: Int?, flagged: Bool?)] = [:]
+    /// Paths whose old photo is in the Trash, with its stars, until the Replace ends (`noteRatings`).
+    var noting: Set<String> = []
+    /// Rows written for photos that are about to arrive (`willArrive`).
+    var announced: [String: Announced] = [:]
 
     /// Rows per `IN (…)` query in batched reads.
     static let batchChunk = 500
@@ -177,11 +191,11 @@ public actor MetadataStore {
     /// Reconnect this same service object. The actor stays occupied while
     /// both queues drain and the merge commits, so no session write can fall
     /// between migration and reconnect. Newer timestamp wins, including
-    /// explicit zero/false; ties prefer this session. Recents keep max dates.
+    /// explicit zero/false; ties prefer this session.
     /// The fallback remains intact on every failure and is not deleted.
     public func retryPersistentStore() throws -> MetadataRecoveryResult {
         let prior = persistenceStatus
-        guard !prior.isPersistent else { return MetadataRecoveryResult(metadataCount: 0, recentFolderCount: 0) }
+        guard !prior.isPersistent else { return MetadataRecoveryResult(metadataCount: 0) }
         guard let primary = prior.primaryURL else { throw MetadataStoreError.urlNotFileScheme }
         do {
             try FileManager.default.createDirectory(at: primary.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -189,26 +203,24 @@ public actor MetadataStore {
             try Self.runMigrations(on: recovered)
             let snapshot = try writer.read { db in
                 (try Row.fetchAll(db, sql: "SELECT * FROM file_metadata"),
-                 try Row.fetchAll(db, sql: "SELECT * FROM recent_folders"),
-                 try Row.fetchAll(db, sql: "SELECT * FROM header_cache"))
+                 try Row.fetchAll(db, sql: "SELECT * FROM header_cache"),
+                 try Row.fetchAll(db, sql: "SELECT * FROM set_aside"))
             }
             try recovered.write { db in
-                for row in snapshot.0 {
-                    try db.execute(sql: """
-                        INSERT INTO file_metadata (path,size,mtime,rating,flagged,updated_at) VALUES (?,?,?,?,?,?)
-                        ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,
-                        rating=excluded.rating,flagged=excluded.flagged,updated_at=excluded.updated_at
-                        WHERE excluded.updated_at >= file_metadata.updated_at
-                        """, arguments: [row["path"] as String, row["size"] as Int64, row["mtime"] as Double,
-                                            row["rating"] as Int, row["flagged"] as Int, row["updated_at"] as Double])
+                let names = StoredRecord.columns.components(separatedBy: ", ") + ["updated_at"]
+                for (table, conflict, rows) in [("file_metadata", "path", snapshot.0),
+                                                ("set_aside", "path, size, mtime", snapshot.2)] {
+                    for row in rows {
+                        try db.execute(sql: """
+                            INSERT INTO \(table) (\(names.joined(separator: ", ")))
+                            VALUES (\(databaseQuestionMarks(count: names.count)))
+                            ON CONFLICT(\(conflict)) DO UPDATE SET
+                            \(names.map { "\($0) = excluded.\($0)" }.joined(separator: ", "))
+                            WHERE excluded.updated_at >= \(table).updated_at
+                            """, arguments: StatementArguments(names.map { row[$0] as DatabaseValue }))
+                    }
                 }
                 for row in snapshot.1 {
-                    try db.execute(sql: """
-                        INSERT INTO recent_folders (path,last_opened) VALUES (?,?)
-                        ON CONFLICT(path) DO UPDATE SET last_opened=MAX(last_opened,excluded.last_opened)
-                        """, arguments: [row["path"] as String, row["last_opened"] as Double])
-                }
-                for row in snapshot.2 {
                     try db.execute(sql: """
                         INSERT INTO header_cache (path,mtime,captured,width,height) VALUES (?,?,?,?,?)
                         ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,captured=excluded.captured,
@@ -219,7 +231,7 @@ public actor MetadataStore {
             }
             writer = recovered
             status.withLock { $0 = MetadataPersistenceStatus(isPersistent: true, primaryURL: primary, errorDescription: nil) }
-            return MetadataRecoveryResult(metadataCount: snapshot.0.count, recentFolderCount: snapshot.1.count)
+            return MetadataRecoveryResult(metadataCount: snapshot.0.count)
         } catch {
             status.withLock { $0 = MetadataPersistenceStatus(isPersistent: false, primaryURL: primary,
                                                             errorDescription: error.localizedDescription) }
@@ -247,36 +259,13 @@ public actor MetadataStore {
         for (url, key) in zip(fileURLs, CanonicalPath.keys(fileURLs)) {
             byKey[key, default: []].append(url)
         }
-        let keys = Array(byKey.keys)
-        let found: [String: FileRecord] = try await readOnlyAccess { db in
-            var out: [String: FileRecord] = [:]
-            out.reserveCapacity(keys.count)
-            var start = 0
-            while start < keys.count {
-                let chunk = Array(keys[start..<min(start + Self.batchChunk, keys.count)])
-                start += Self.batchChunk
-                let marks = databaseQuestionMarks(count: chunk.count)
-                let rows = try Row.fetchCursor(
-                    db, sql: "SELECT path, rating, flagged FROM file_metadata WHERE path IN (\(marks))",
-                    arguments: StatementArguments(chunk))
-                while let row = try rows.next() {
-                    out[row["path"]] = FileRecord(rating: row["rating"],
-                                                  flagged: (row["flagged"] as Int) != 0)
-                }
-            }
-            return out
-        }
+        let found = try await currentRows(byKey.map { Place(key: $0.key, url: $0.value[0]) })
 
         var result: [URL: FileRecord] = [:]
         result.reserveCapacity(urls.count)
         for (key, group) in byKey {
             for url in group {
-                if let rec = found[key] {
-                    result[url] = rec
-                } else {
-                    result[url] = FileRecord(rating: FileAttributes.rating(at: url) ?? 0,
-                                             flagged: FileAttributes.flag(at: url) ?? false)
-                }
+                result[url] = found[key]?.record ?? FileAttributes.record(at: url)
             }
         }
         return result
@@ -285,8 +274,7 @@ public actor MetadataStore {
     private static func attributeRecords(for urls: [URL]) -> [URL: FileRecord] {
         var records: [URL: FileRecord] = [:]
         for url in urls where url.isFileURL {
-            records[url] = FileRecord(rating: FileAttributes.rating(at: url) ?? 0,
-                                      flagged: FileAttributes.flag(at: url) ?? false)
+            records[url] = FileAttributes.record(at: url)
         }
         return records
     }
@@ -343,6 +331,10 @@ public actor MetadataStore {
         let rows = zip(urls, CanonicalPath.keys(urls)).map { url, key in
             (key, headers[url]!.modified.timeIntervalSince1970, headers[url]!.info)
         }
+        // Callers that store a few rows at a time would never reach the size
+        // below, so the first store of a launch trims too.
+        let first = !headersPruned
+        headersPruned = true
         try? await writer.write { db in
             for (key, mtime, info) in rows {
                 try db.execute(sql: """
@@ -353,15 +345,13 @@ public actor MetadataStore {
                                 info.pixelWidth, info.pixelHeight])
             }
             // A big scan is the moment the table can have grown: keep it bounded.
-            if rows.count >= 100 { try Self.pruneHeaderCache(db, keeping: Self.maxHeaderRows) }
+            if first || rows.count >= 100 { try Self.pruneHeaderCache(db, keeping: Self.maxHeaderRows) }
         }
     }
 
     /// Most rows `header_cache` keeps (about 100 bytes each, so ~10 MB).
     /// The oldest written go first.
     nonisolated(unsafe) static var maxHeaderRows = 100_000
-    /// Most folders `recent_folders` keeps; the menus show far fewer.
-    static let maxRecentFolderRows = 200
 
     static func pruneHeaderCache(_ db: Database, keeping limit: Int) throws {
         let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM header_cache") ?? 0
@@ -372,6 +362,7 @@ public actor MetadataStore {
             """, arguments: [count - limit])
     }
 
+#if DEBUG
     /// Test seam: rows currently in `header_cache` / `recent_folders`.
     func tableCountsForTesting() async throws -> (headers: Int, recents: Int) {
         try await readOnlyAccess { db in
@@ -379,17 +370,12 @@ public actor MetadataStore {
              try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM recent_folders") ?? 0)
         }
     }
+#endif
 
     // MARK: - Ratings
 
     public func rating(for url: URL) async throws -> Int {
-        let key = try Self.key(for: url)
-        let stored = try await readOnlyAccess { db in
-            try Int.fetchOne(db, sql: "SELECT rating FROM file_metadata WHERE path = ?",
-                             arguments: [key])
-        }
-        if let stored { return stored }
-        return FileAttributes.rating(at: url) ?? 0
+        try await fileRecord(for: url).rating
     }
 
     public func setRating(_ rating: Int, for url: URL) async throws {
@@ -401,24 +387,21 @@ public actor MetadataStore {
         let clamped = max(0, min(5, stars))
         let rows = try urls.map { try metadataRow(for: $0, rating: clamped) }
         guard !rows.isEmpty else { return }
-        try await writer.write { db in
+        try await write(rows) { db in
             for row in rows { try Self.upsertRow(row, in: db) }
         }
-        if writeFileAttributes() {
-            for url in urls { FileAttributes.setRating(clamped, at: url) }
-        }
+        await mirror(rows)
     }
 
     // MARK: - Flag
 
     public func isFlagged(_ url: URL) async throws -> Bool {
+        try await fileRecord(for: url).flagged
+    }
+
+    private func fileRecord(for url: URL) async throws -> FileRecord {
         let key = try Self.key(for: url)
-        let stored = try await readOnlyAccess { db in
-            try Int.fetchOne(db, sql: "SELECT flagged FROM file_metadata WHERE path = ?",
-                             arguments: [key])
-        }
-        if let stored { return stored != 0 }
-        return FileAttributes.flag(at: url) ?? false
+        return try await currentRows([Place(key: key, url: url)])[key]?.record ?? FileAttributes.record(at: url)
     }
 
     public func setFlag(_ flag: Bool, for url: URL) async throws {
@@ -429,12 +412,10 @@ public actor MetadataStore {
     public func setFlag(_ flagged: Bool, for urls: [URL]) async throws {
         let rows = try urls.map { try metadataRow(for: $0, flagged: flagged) }
         guard !rows.isEmpty else { return }
-        try await writer.write { db in
+        try await write(rows) { db in
             for row in rows { try Self.upsertRow(row, in: db) }
         }
-        if writeFileAttributes() {
-            for url in urls { FileAttributes.setFlag(flagged, at: url) }
-        }
+        await mirror(rows)
     }
 
     /// Set or restore mixed ratings in one transaction, preserving flags.
@@ -463,8 +444,8 @@ public actor MetadataStore {
             byPath[row.path] = row
         }
         guard !rows.isEmpty else { return MetadataWriteResult(previous: [:], new: [:]) }
-        let uniqueRows = byPath.values.sorted { $0.path < $1.path }
-        let result = try await writer.write { db in
+        let uniqueRows = byPath.values.coldSorted { $0.path < $1.path }
+        let result = try await write(rows) { db in
             var previous: [URL: FileRecord] = [:]
             for row in rows { previous[row.url] = try Self.record(for: row, in: db) }
             for row in uniqueRows { try Self.upsertRow(row, in: db) }
@@ -472,12 +453,7 @@ public actor MetadataStore {
             for row in rows { new[row.url] = try Self.record(for: row, in: db) }
             return MetadataWriteResult(previous: previous, new: new)
         }
-        if writeFileAttributes() {
-            for row in rows {
-                if let rating = row.rating { FileAttributes.setRating(rating, at: row.url) }
-                if let flag = row.flagged { FileAttributes.setFlag(flag, at: row.url) }
-            }
-        }
+        await mirror(rows)
         return result
     }
 
@@ -488,7 +464,7 @@ public actor MetadataStore {
     public func tags(for url: URL) async throws -> [String] {
         guard url.isFileURL else { throw MetadataStoreError.urlNotFileScheme }
         let values = try? url.resourceValues(forKeys: [.tagNamesKey])
-        return (values?.tagNames ?? []).sorted()
+        return (values?.tagNames ?? []).coldSorted()
     }
 
     // MARK: - Identity changes
@@ -503,92 +479,81 @@ public actor MetadataStore {
     }
 
     /// The file at `old` now lives at `new` (rename, move, trash, untrash,
-    /// in-place overwrite when `old == new`). Moves the rating and flag;
-    /// any stale row already at `new` is replaced. Re-stamps the xattrs on
-    /// `new` so they match the DB.
+    /// in-place overwrite when `old == new`). Moves the rating and flag. When
+    /// the file brings none, a row already at `new` stays unless it provably is
+    /// about another photo: after a rename that was cut off it is this photo's
+    /// own. Re-stamps the xattrs on `new` so they match the DB.
     public func rekey(from old: URL, to new: URL) async throws {
         let oldKey = try Self.key(for: old)
         let newKey = try Self.key(for: new)
-        let (size, mtime) = Self.sizeAndMTime(new)
-        let now = Date().timeIntervalSince1970
-        let values: (Int, Bool)? = try await writer.write { db in
-            if oldKey != newKey {
-                guard try Bool.fetchOne(db, sql: "SELECT 1 FROM file_metadata WHERE path = ?",
-                                        arguments: [oldKey]) ?? false
-                else { return nil }
-                try db.execute(sql: "DELETE FROM file_metadata WHERE path = ?", arguments: [newKey])
+        endReplacing(oldKey)
+        // Until the new photo has its row, reads must not touch the ones of the old photo.
+        let replaced = replacing.contains(newKey)
+        defer { endReplacing(newKey) }
+        // The row at `old` too is compared with the file, which is at `new` by now.
+        var places = [Place(key: newKey, url: new, arriving: true)]
+        if oldKey != newKey { places.append(Place(key: oldKey, url: new)) }
+        _ = try await currentRows(places)
+        let file = FileNow(new)
+        let note = announced.removeValue(forKey: newKey)
+        let values: FileRecord? = try await writer.write { db in
+            try Self.end(note, newKey, in: db)
+            if replaced { try Self.setAside(newKey, in: db) }
+            if oldKey != newKey, try Self.stored(oldKey, in: db) != nil {
+                try Self.setAside(newKey, in: db)
                 try db.execute(sql: "UPDATE file_metadata SET path = ? WHERE path = ?",
                                arguments: [newKey, oldKey])
             }
-            try db.execute(
-                sql: "UPDATE file_metadata SET size = ?, mtime = ?, updated_at = ? WHERE path = ?",
-                arguments: [size, mtime, now, newKey])
-            guard let row = try Row.fetchOne(
-                db, sql: "SELECT rating, flagged FROM file_metadata WHERE path = ?",
-                arguments: [newKey]) else { return nil }
-            return (row["rating"] as Int, (row["flagged"] as Int) != 0)
+            guard let row = try Self.stored(newKey, in: db) else {
+                // A row of its own keeps it apart from the photo it replaced.
+                if file != nil, try Self.hasSetAside(newKey, in: db) {
+                    try Self.insert(newKey, FileAttributes.record(at: new), file: file, in: db)
+                }
+                return nil
+            }
+            try Self.stamp(newKey, file, in: db)
+            return row.record
         }
-        if let values, writeFileAttributes() {
-            FileAttributes.setRating(values.0, at: new)
-            FileAttributes.setFlag(values.1, at: new)
+        addProof([Place(key: newKey, url: new)])
+        guard let values else { return }
+        if writeFileAttributes() {
+            FileAttributes.setRating(values.rating, at: new)
+            FileAttributes.setFlag(values.flagged, at: new)
         }
     }
 
-    /// `destination` is a copy of `source` (Copy, Save As): give it the
-    /// same rating and flag. `source` keeps its own.
+    /// `destination` is a copy of `source` that was just written (Copy, Save
+    /// As): give it the same rating and flag, or none when `source` has none.
+    /// `source` keeps its own; a row already at `destination` was about the
+    /// photo that sat there before and is set aside.
     public func copyMetadata(from source: URL, to destination: URL) async throws {
         let srcKey = try Self.key(for: source)
         let dstKey = try Self.key(for: destination)
         guard srcKey != dstKey else { return }
-        let (size, mtime) = Self.sizeAndMTime(destination)
-        let now = Date().timeIntervalSince1970
-        let values: (Int, Bool)? = try await writer.write { db in
-            guard let row = try Row.fetchOne(
-                db, sql: "SELECT rating, flagged FROM file_metadata WHERE path = ?",
-                arguments: [srcKey]) else { return nil }
-            let rating: Int = row["rating"]
-            let flagged: Int = row["flagged"]
-            try db.execute(sql: "DELETE FROM file_metadata WHERE path = ?", arguments: [dstKey])
-            try db.execute(
-                sql: """
-                    INSERT INTO file_metadata (path, size, mtime, rating, flagged, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                arguments: [dstKey, size, mtime, rating, flagged, now])
-            return (rating, flagged != 0)
+        defer { endReplacing(dstKey) }      // only when the copy has its row
+        let values = try await currentRows([Place(key: srcKey, url: source)])[srcKey]?.record
+            ?? FileAttributes.record(at: source)
+        let file = FileNow(destination)
+        guard file != nil || values != FileRecord() else { return }
+        // A save can keep the replaced file's attributes: without a row they
+        // would bring its rating back.
+        let carried = FileAttributes.record(at: destination)
+        let note = announced.removeValue(forKey: dstKey)
+        let stored = try await writer.write { db in
+            try Self.end(note, dstKey, in: db)
+            try Self.setAside(dstKey, in: db)
+            guard try values != FileRecord() || carried != values || Self.hasSetAside(dstKey, in: db) else { return false }
+            try Self.insert(dstKey, values, file: file, in: db)
+            return true
         }
-        if let values, writeFileAttributes() {
-            FileAttributes.setRating(values.0, at: destination)
-            FileAttributes.setFlag(values.1, at: destination)
-        }
-    }
-
-    // MARK: - Recent folders
-
-    public func recentFolders(limit: Int) async throws -> [URL] {
-        try await readOnlyAccess { db in
-            let paths = try String.fetchAll(
-                db,
-                sql: "SELECT path FROM recent_folders ORDER BY last_opened DESC LIMIT ?",
-                arguments: [limit]
-            )
-            return paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        }
-    }
-
-    public func addRecentFolder(_ url: URL) async throws {
-        let path = url.standardizedFileURL.path
-        let now = Date().timeIntervalSince1970
-        try await writer.write { db in
-            try db.execute(
-                sql: "INSERT INTO recent_folders (path, last_opened) VALUES (?, ?) " +
-                     "ON CONFLICT(path) DO UPDATE SET last_opened = excluded.last_opened",
-                arguments: [path, now]
-            )
-            try db.execute(sql: """
-                DELETE FROM recent_folders WHERE path NOT IN
-                  (SELECT path FROM recent_folders ORDER BY last_opened DESC LIMIT ?)
-                """, arguments: [Self.maxRecentFolderRows])
+        guard stored else { return }
+        addProof([Place(key: dstKey, url: destination)])
+        guard writeFileAttributes() else { return }
+        if values != FileRecord() {
+            FileAttributes.setRating(values.rating, at: destination)
+            FileAttributes.setFlag(values.flagged, at: destination)
+        } else {
+            FileAttributes.mirror(from: source, to: destination)
         }
     }
 
@@ -599,18 +564,10 @@ public actor MetadataStore {
         return CanonicalPath.key(url)
     }
 
-    private static func sizeAndMTime(_ url: URL) -> (Int64, Double) {
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        return (Int64(values?.fileSize ?? 0),
-                values?.contentModificationDate?.timeIntervalSince1970 ?? 0)
-    }
-
     private struct MetaRow: Sendable {
         let path: String
         /// The file as the caller spelled it (for the xattr seed).
         let url: URL
-        let size: Int64
-        let mtime: Double
         let rating: Int?
         let flagged: Bool?
     }
@@ -618,45 +575,101 @@ public actor MetadataStore {
     private func metadataRow(
         for url: URL, rating: Int? = nil, flagged: Bool? = nil
     ) throws -> MetaRow {
-        let key = try Self.key(for: url)
-        let (size, mtime) = Self.sizeAndMTime(url)
-        return MetaRow(path: key, url: url, size: size, mtime: mtime,
-                       rating: rating, flagged: flagged)
+        MetaRow(path: try Self.key(for: url), url: url, rating: rating, flagged: flagged)
+    }
+
+    /// Looks which rows are about the files now, then runs `body` in one
+    /// transaction. No file is opened inside it.
+    private func write<T: Sendable>(
+        _ rows: [MetaRow], _ body: @escaping @Sendable (Database) throws -> T
+    ) async throws -> T {
+        for row in rows where replacing.contains(row.path) || noting.contains(row.path) {
+            let before = ratedMeanwhile[row.path]
+            ratedMeanwhile[row.path] = (row.rating ?? before?.rating, row.flagged ?? before?.flagged)
+        }
+        let places = rows.map { Place(key: $0.path, url: $0.url) }
+        _ = try await currentRows(places)
+        let (result, unproven) = try await writer.write { db in
+            let result = try body(db)
+            return (result, try Self.unproven(places, in: db))
+        }
+        addProof(unproven)
+        return result
+    }
+
+    /// Writes what the store says into the files, away from the store: on a network disk each file takes a while, and
+    /// everybody who asks for a rating would wait for all of them.
+    ///
+    /// So a photo can be rated again, renamed, replaced or saved meanwhile. A value goes only into the file it is
+    /// about, not into another photo that has the name by now, and afterwards the store is asked again:
+    /// whoever writes last into a file leaves the newest value there.
+    private func mirror(_ rows: [MetaRow]) async {
+        guard writeFileAttributes() else { return }
+        let places = rows.map { Place(key: $0.path, url: $0.url) }
+        var before: [String: StoredRecord] = [:]
+        for _ in 0..<4 {                                           // somebody who never stops rating
+            guard let now = try? await currentRows(places), await Self.write(now, ifNot: before, rows) else { return }
+            before = now
+        }
+    }
+
+    /// False: they all have it.
+    private nonisolated static func write(_ now: [String: StoredRecord], ifNot before: [String: StoredRecord], _ rows: [MetaRow]) async -> Bool {
+        var isNew = false
+        for row in rows {
+            guard let stored = now[row.path], before[row.path]?.record != stored.record else { continue }
+            isNew = true
+            for _ in 0..<2 {                                       // saved between the look and the write
+                guard let file = FileNow(row.url), stored.describes(file) || stored.isSaved(as: file),
+                      !FileAttributes.set(stored.record, on: file, rating: row.rating != nil, flag: row.flagged != nil) else { break }
+            }
+        }
+        return isNew
+    }
+
+    static func stored(_ key: String, in db: Database) throws -> StoredRecord? {
+        try Row.fetchOne(db.cachedStatement(sql: "SELECT \(StoredRecord.columns) FROM file_metadata WHERE path = ?"),
+                         arguments: [key]).map { StoredRecord($0) }
+    }
+
+    private static func unproven(_ places: [Place], in db: Database) throws -> [Place] {
+        var keys = Set<String>()
+        for start in stride(from: 0, to: places.count, by: batchChunk) {
+            let chunk = places[start..<min(start + batchChunk, places.count)].map(\.key)
+            keys.formUnion(try String.fetchAll(db, sql: """
+                SELECT path FROM file_metadata WHERE path IN (\(databaseQuestionMarks(count: chunk.count)))
+                AND (proof_mtime IS NULL OR proof_mtime <> mtime)
+                """, arguments: StatementArguments(chunk)))
+        }
+        return places.filter { keys.contains($0.key) }
     }
 
     private static func upsertRow(_ row: MetaRow, in db: Database) throws {
-        let now = Date().timeIntervalSince1970
-        let exists = try Bool.fetchOne(db, sql: "SELECT 1 FROM file_metadata WHERE path = ?",
-                                       arguments: [row.path]) ?? false
-        if !exists {
-            // Seed from xattrs (file moved in from Finder / another Mac).
-            let seedRating = row.rating ?? FileAttributes.rating(at: row.url) ?? 0
-            let seedFlag = row.flagged ?? FileAttributes.flag(at: row.url) ?? false
-            try db.execute(
-                sql: """
-                    INSERT INTO file_metadata (path, size, mtime, rating, flagged, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                arguments: [row.path, row.size, row.mtime, seedRating, seedFlag ? 1 : 0, now])
-            return
-        }
-        var sets = ["size = ?", "mtime = ?", "updated_at = ?"]
-        var args: [any DatabaseValueConvertible] = [row.size, row.mtime, now]
-        if let r = row.rating { sets.append("rating = ?"); args.append(r) }
-        if let f = row.flagged { sets.append("flagged = ?"); args.append(f ? 1 : 0) }
-        args.append(row.path)
-        try db.execute(
-            sql: "UPDATE file_metadata SET \(sets.joined(separator: ", ")) WHERE path = ?",
-            arguments: StatementArguments(args))
+        let file = FileNow(row.url)
+        if try stamp(row.path, file, rating: row.rating, flagged: row.flagged, in: db) { return }
+        // Seed from xattrs (file moved in from Finder / another Mac).
+        let seed = FileAttributes.record(at: row.url)
+        try insert(row.path, FileRecord(rating: row.rating ?? seed.rating, flagged: row.flagged ?? seed.flagged),
+                   file: file, in: db)
+    }
+
+    /// Gives an existing row the file's size and dates of now, and the values
+    /// that are not nil. False when there is no row. The proof counts only for
+    /// the date it was read at, so a changed file makes it void by itself.
+    @discardableResult
+    private static func stamp(_ key: String, _ file: FileNow?, rating: Int? = nil, flagged: Bool? = nil,
+                              in db: Database) throws -> Bool {
+        try db.cachedStatement(sql: """
+            UPDATE file_metadata SET size = COALESCE(?, size), mtime = COALESCE(?, mtime),
+              created = COALESCE(?, created), updated_at = ?, rating = COALESCE(?, rating),
+              flagged = COALESCE(?, flagged) WHERE path = ?
+            """).execute(arguments: [file?.size, file?.mtime, file?.created, Date().timeIntervalSince1970,
+                                     rating, flagged.map { $0 ? 1 : 0 }, key])
+        return db.changesCount > 0
     }
 
     private static func record(for row: MetaRow, in db: Database) throws -> FileRecord {
-        if let stored = try Row.fetchOne(db, sql: "SELECT rating, flagged FROM file_metadata WHERE path = ?",
-                                         arguments: [row.path]) {
-            return FileRecord(rating: stored["rating"], flagged: (stored["flagged"] as Int) != 0)
-        }
-        return FileRecord(rating: FileAttributes.rating(at: row.url) ?? 0,
-                          flagged: FileAttributes.flag(at: row.url) ?? false)
+        try stored(row.path, in: db)?.record ?? FileAttributes.record(at: row.url)
     }
 
     // MARK: - Migrations
@@ -780,6 +793,37 @@ public actor MetadataStore {
                 )
             """)
         }
+        // v6: what tells another photo at the same path apart (SameFile.swift),
+        // and the rows that made room (SetAside.swift). Old rows keep NULL and
+        // are taken for the photo that is there.
+        migrator.registerMigration("v6-capture-time") { db in
+            try db.execute(sql: "ALTER TABLE file_metadata ADD COLUMN created REAL")
+            try db.execute(sql: "ALTER TABLE file_metadata ADD COLUMN captured TEXT")
+            try db.execute(sql: "ALTER TABLE file_metadata ADD COLUMN exposure TEXT")
+            try db.execute(sql: "ALTER TABLE file_metadata ADD COLUMN proof_mtime REAL")
+            try db.execute(sql: """
+                CREATE TABLE set_aside (
+                    path TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    mtime REAL NOT NULL,
+                    rating INTEGER NOT NULL,
+                    flagged INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    created REAL,
+                    captured TEXT,
+                    exposure TEXT,
+                    proof_mtime REAL,
+                    seen_size REAL,
+                    seen_mtime REAL,
+                    PRIMARY KEY (path, size, mtime)
+                )
+            """)
+        }
+        // v7: nothing reads the recent-folders history (the menus use AppKit's),
+        // and "Clear Menu" never reached it. The table stays, empty.
+        migrator.registerMigration("v7-clear-recent-folders") { db in
+            try db.execute(sql: "DELETE FROM recent_folders")
+        }
         try migrator.migrate(writer)
     }
 
@@ -873,12 +917,63 @@ public enum FileAttributes {
         return s == "1"
     }
 
+    #if DEBUG
+    /// Test seam: called before each write into a file.
+    static let beforeWriteForTesting = OSAllocatedUnfairLock<(@Sendable (URL) -> Void)?>(initialState: nil)
+    #endif
+
+    /// What the file says about itself; 0 stars and no flag when nothing.
+    static func record(at url: URL) -> FileRecord {
+        FileRecord(rating: rating(at: url) ?? 0, flagged: flag(at: url) ?? false)
+    }
+
     public static func setRating(_ rating: Int, at url: URL) {
         write(String(max(0, min(5, rating))), name: ratingName, at: url)
     }
 
     public static func setFlag(_ flag: Bool, at url: URL) {
         write(flag ? "1" : "0", name: flagName, at: url)
+    }
+
+    /// Writes them to `file`, and to nothing else that may be at its path by now. False: it is not there any more.
+    @discardableResult
+    static func set(_ record: FileRecord, on file: FileNow, rating: Bool = true, flag: Bool = true) -> Bool {
+        #if DEBUG
+        beforeWriteForTesting.withLock { $0 }?(file.url)
+        #endif
+        guard !file.isRemote else {              // only in iCloud: opening it could download it
+            guard let now = FileNow(file.url), now.size == file.size, now.mtime == file.mtime,
+                  now.created == file.created else { return false }
+            if rating { setRating(record.rating, at: file.url) }
+            if flag { setFlag(record.flagged, at: file.url) }
+            return true
+        }
+        let fd = file.url.withUnsafeFileSystemRepresentation { path in path.map { open($0, O_RDONLY | O_NONBLOCK) } ?? -1 }
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var now = stat()
+        guard fstat(fd, &now) == 0, Int64(now.st_size) == file.size,
+              Double(now.st_mtimespec.tv_sec) + Double(now.st_mtimespec.tv_nsec) / 1e9 == file.mtime,
+              Double(now.st_birthtimespec.tv_sec) + Double(now.st_birthtimespec.tv_nsec) / 1e9 == file.created else { return false }
+        for (name, value) in [(ratingName, rating ? String(max(0, min(5, record.rating))) : nil), (flagName, flag ? record.flagged ? "1" : "0" : nil)] {
+            guard let value else { continue }
+            let bytes = Array(value.utf8)
+            _ = fsetxattr(fd, name, bytes, bytes.count, 0, 0)
+        }
+        return true
+    }
+
+    /// Makes `destination` carry exactly the rating and flag attributes of `source`.
+    static func mirror(from source: URL, to destination: URL) {
+        for name in [ratingName, flagName] {
+            if let value = read(name, at: source) {
+                write(value, name: name, at: destination)
+            } else {
+                destination.withUnsafeFileSystemRepresentation { path in
+                    if let path { _ = removexattr(path, name, 0) }
+                }
+            }
+        }
     }
 
     static func read(_ name: String, at url: URL) -> String? {
@@ -895,7 +990,10 @@ public enum FileAttributes {
 
     @discardableResult
     static func write(_ value: String, name: String, at url: URL) -> Bool {
-        url.withUnsafeFileSystemRepresentation { path -> Bool in
+        #if DEBUG
+        beforeWriteForTesting.withLock { $0 }?(url)
+        #endif
+        return url.withUnsafeFileSystemRepresentation { path -> Bool in
             guard let path else { return false }
             let bytes = Array(value.utf8)
             return setxattr(path, name, bytes, bytes.count, 0, 0) == 0

@@ -24,6 +24,7 @@ import ShrikeIO
 /// Presses waiting to be written to one file.
 struct PendingOrientation: Equatable {
     let url: URL
+    let seen: OrientationWrites.Seen
     var ops: [OrientationOp]
 
     /// The net turn of all presses (identity = no write).
@@ -40,7 +41,34 @@ enum RotateCopy {
         "Some files weren't rotated. Their file type can't be rotated without re-encoding."
     static let browserSkippedFlip =
         "Some files weren't flipped. Their file type can't be flipped without re-encoding."
-    static func failed(_ name: String) -> String { "Couldn't rotate “\(FileNameFit.short(name))”. The file wasn't changed." }
+    /// Pressed while, or just after, the photo went to the Trash.
+    static func inTrash(_ name: String) -> String { "“\(FileNameFit.short(name))” was moved to the Trash. It wasn't rotated." }
+    static func goingToTrash(_ names: [String]) -> String {
+        names.count == 1 ? "“\(FileNameFit.short(names[0]))” is being moved to the Trash. It wasn't rotated."
+                         : "\(names.count) photos are being moved to the Trash. They weren't rotated."
+    }
+    static func failed(_ name: String, error: (any Error)? = nil) -> String {
+        let lead = "Couldn't rotate “\(FileNameFit.short(name))”."
+        // Only what is surely true: who took it away is not known.
+        switch error as? OrientationWrites.Refusal {
+        case .gone?: return lead + " It is no longer in its folder."
+        case .changed?: return lead + " It was moved or changed meanwhile."
+        case nil: break
+        }
+        if error is FileOpsError { return lead + " " + ErrorReason.line(error!) }
+        switch error as? LosslessRotateError {
+        // These say more than "it didn't work".
+        case .sourceMissing?, .backupFailed?, .permissionDenied?, .readOnlyDisk?, .diskFull?, .changedMeanwhile?:
+            return lead + " " + ErrorReason.line(error!)
+        default: return lead + " The file wasn't changed."
+        }
+    }
+
+    /// Of a selection: how many, and the first of them with its reason.
+    static func several(_ problems: [String], of total: Int, _ what: String) -> String? {
+        guard problems.count > 1 else { return problems.first }
+        return "\(problems.count) of \(total) \(what). \(problems[0])"
+    }
 
     static func announcement(_ op: OrientationOp) -> String {
         switch op {
@@ -95,12 +123,14 @@ extension ViewerWindow {
             }
             return
         }
-        if var pending = pendingOrientation, pending.url == url {
+        let seen = OrientationWrites.Seen(contentRoot.pictureReadAt)
+        // A press about another picture is a turn of its own.
+        if var pending = pendingOrientation, pending.url == url, pending.seen == seen {
             pending.ops.append(op)
             pendingOrientation = pending
         } else {
             flushPendingOrientation()
-            pendingOrientation = PendingOrientation(url: url, ops: [op])
+            pendingOrientation = PendingOrientation(url: url, seen: seen, ops: [op])
         }
         orientationTimer?.cancel()
         orientationTimer = Task { @MainActor [weak self] in
@@ -112,7 +142,7 @@ extension ViewerWindow {
 
     private func orientationSupported(_ url: URL) -> Bool {
         if let known = orientationSupport[url] { return known }
-        let supported = LosslessRotator.isSupported(url)
+        let supported = OrientationWrites.canTurn(url)
         orientationSupport[url] = supported
         return supported
     }
@@ -168,21 +198,26 @@ extension ViewerWindow {
         guard !writes.isEmpty, let store = services.backupStore else { return }
         let rotator = LosslessRotator(backupStore: store)
         let url = pending.url
-        let previous = orientationWriteChain
         orientationWritesInFlight += 1
-        orientationWriteChain = Task { @MainActor [weak self] in
+        orientationWriteChain = OrientationWrites.joined(orientationWriteChain, OrientationWrites.rotate([url], owner: self) { [weak self] entry in
             defer { self?.orientationWritesInFlight -= 1 }
-            await previous?.value
-            self?.watcherScope.ignore(paths: [url], for: .seconds(2))
-            var results: [LosslessRotateResult] = []
-            do {
-                for op in writes { results.append(try await rotator.apply(op, to: url)) }
-                self?.orientationWriteLanded(url: url, first: results[0], ops: pending.ops)
-            } catch {
-                if let first = results.first { _ = try? await rotator.undo(first) }
-                self?.orientationWriteFailed(url: url, ops: pending.ops)
+            let turned = await OrientationWrites.turn(url, writes, seen: pending.seen, with: rotator, in: entry, host: self?.contentRoot.toastHost) {
+                self?.watcherScope.ignore(paths: [$0], for: .seconds(2))
             }
-        }
+            switch turned {
+            case .written(let now, let first):
+                self?.orientationWriteLanded(url: now, pressedAt: url, first: first, ops: pending.ops)
+                let turned = await RealFile.read(now)
+                self?.contentRoot.pictureWasTurned(readAt: pending.seen.at, turned)
+            case .inTrash:
+                self?.orientationWriteFailed(url: url, ops: pending.ops, RotateCopy.inTrash(url.lastPathComponent))
+                self?.contentRoot.toastHost.inTrash = [url]
+            case .failed(let error):
+                self?.orientationWriteFailed(url: url, ops: pending.ops, RotateCopy.failed(url.lastPathComponent, error: error))
+                // Another photo may have the name now: show it, and the next turn is right.
+                if case .changed? = error as? OrientationWrites.Refusal, self?.displayedItem?.group.primary == url { self?.redrawDisplayedKeepingView() }
+            }
+        })
     }
 
     /// Waits for every pending and running orientation write (tests).
@@ -191,7 +226,9 @@ extension ViewerWindow {
         await orientationWriteChain?.value
     }
 
-    private func orientationWriteLanded(url: URL, first: LosslessRotateResult, ops: [OrientationOp]) {
+    /// `url`: where the photo is; `pressedAt`: where it was, when a Move or
+    /// Rename came in between.
+    private func orientationWriteLanded(url: URL, pressedAt: URL, first: LosslessRotateResult, ops: [OrientationOp]) {
         // The view already shows the turn: evict so the next visit
         // decodes the new orientation; no redraw now.
         let cache = services.thumbnailCache
@@ -203,7 +240,7 @@ extension ViewerWindow {
         }
         evictFromDecodeCache(url)
         // A size read that started before the write may have cached the unturned size.
-        if let shown = turnedWhileSizeUnknown.removeValue(forKey: url) {
+        if let shown = turnedWhileSizeUnknown.removeValue(forKey: pressedAt) {
             headerPixelSizes[shown] = nil
             if displayedItem?.shownURL == shown { updateTitle() }
         }
@@ -216,13 +253,13 @@ extension ViewerWindow {
                             actionName: allFlips ? "Flip" : "Rotate", undoToast: nil, redoToast: nil)
     }
 
-    private func orientationWriteFailed(url: URL, ops: [OrientationOp]) {
+    private func orientationWriteFailed(url: URL, ops: [OrientationOp], _ message: String) {
         if let displayed = displayedItem?.group.primary,
            GroupList.canonical(displayed) == GroupList.canonical(url) {
             for op in ops.reversed() { applyToView(Self.inverse(op)) }
         } else {
             headerPixelSizes[url] = nil
         }
-        contentRoot.toast(ToastContent(RotateCopy.failed(url.lastPathComponent), kind: .error))
+        contentRoot.toast(ToastContent(message, kind: .error))
     }
 }

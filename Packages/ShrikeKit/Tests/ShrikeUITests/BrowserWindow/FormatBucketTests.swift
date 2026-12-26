@@ -37,10 +37,6 @@ final class FormatBucketTests: XCTestCase {
         XCTAssertEqual(BrowserFormatBucket.bucket(for: .webP), .webp)
     }
 
-    func testPDF() {
-        XCTAssertEqual(BrowserFormatBucket.bucket(for: .pdf), .pdf)
-    }
-
     func testRawImage() {
         XCTAssertEqual(BrowserFormatBucket.bucket(for: .rawImage), .raw)
     }

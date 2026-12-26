@@ -195,68 +195,7 @@ public struct FileImageSource: ImageSource {
         )
     }
 
-    /// Formats whose thumbnails take `fastThumbnail`. Empty on purpose:
-    /// measured (release, 96 × 12 MP, M-series), the fast path
-    /// LOST for every format. Cold thumbs/s, old → fast:
-    ///   JPEG 74 → 19 (4 slots), 144 → 19 (8 slots)
-    ///   HEIC 40 → 17 (4 slots),  40 → 17 (8 slots)
-    ///   PNG / TIFF / GIF: slower or not subsampled at all (single call,
-    ///   4000×3000 @ 256: PNG 92 → 183 ms, TIFF 16 → 29 ms; GIF ignores it).
-    /// Throughput did not change with slot count, so the subsampled
-    /// `CreateImageAtIndex` decode runs one at a time (likely the shared
-    /// hardware decoder), while `CreateThumbnailAtIndex` decodes in
-    /// software and scales with cores. Re-measure with
-    /// `ThumbnailFastPathTests.testTiming_oldVsFast_perFormat` and
-    /// `ThumbnailThroughputTests` before adding a type here.
-    static let fastThumbnailTypes: Set<String> = []
-
-    /// Formats `fastThumbnail` is correct for (tested for all 8 EXIF
-    /// orientations), should one become faster.
-    static let fastThumbnailCandidateTypes: Set<String> = ["public.jpeg", "public.heic", "public.heif"]
-
-    /// Thumbnails up to this long edge take `fastThumbnail`; larger
-    /// requests (rotated display decodes) keep the ImageIO path.
-    static let fastThumbnailMaxEdge = 1024
-
-    /// Thumbnail fast path: decode with `SubsampleFactor` at the largest
-    /// power of two (≤ 8) that still keeps ≥ `maxPixelSize` on the long
-    /// edge, then scale to exactly `maxPixelSize` and apply the EXIF
-    /// orientation in one high-quality `CGContext` draw of the small image.
-    /// Output size and orientation match the `CreateThumbnailAtIndex`
-    /// path (short edge within 1 px). Not used today: see
-    /// `fastThumbnailTypes`. Nil (caller uses that path) for other formats, larger
-    /// requests, or a codec that ignored the factor.
-    static func fastThumbnail(_ src: CGImageSource, props: [CFString: Any], maxPixelSize: Int,
-                              types: Set<String> = fastThumbnailTypes) -> CGImage? {
-        guard maxPixelSize > 0, maxPixelSize <= fastThumbnailMaxEdge,
-              let type = CGImageSourceGetType(src) as String?, types.contains(type),
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0 else { return nil }
-        let orientation = (props[kCGImagePropertyOrientation] as? UInt32) ?? 1
-        let longEdge = max(w, h)
-        let target = min(maxPixelSize, longEdge)
-        var factor = 1
-        while factor < 8 && longEdge / (factor * 2) >= target { factor *= 2 }
-        var opts: [CFString: Any] = [
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceShouldCache: false,
-        ]
-        if factor > 1 { opts[kCGImageSourceSubsampleFactor] = factor }
-        guard let decoded = CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        // A codec that ignores the factor hands back the full image; the
-        // scale would then cost more than ImageIO's own thumbnail.
-        guard max(decoded.width, decoded.height) <= max(target, longEdge / factor + 1) * 2 else { return nil }
-
-        // Stored-frame size of the result (short edge rounded to nearest).
-        let scale = Double(target) / Double(longEdge)
-        let sw = w >= h ? target : max(1, Int((Double(w) * scale).rounded()))
-        let sh = w >= h ? max(1, Int((Double(h) * scale).rounded())) : target
-        let out = OrientedDraw.displaySize(width: sw, height: sh, orientation: orientation)
-        return OrientedDraw.render(decoded, orientation: orientation, outWidth: out.width,
-                                   outHeight: out.height, keepDepth: false, quality: .high)
-    }
-
+#if DEBUG
     /// Viewer display decode. Upright images take the fast path
     /// (measured on an 18 MP JPEG, target 4096, median 50 ms vs
     /// 280 ms for the thumbnail path). The result can be up to 2x
@@ -266,6 +205,7 @@ public struct FileImageSource: ImageSource {
     public func loadDisplayCGImage(targetLongEdge: Int) async throws -> CGImage {
         try decodeDisplayImage(targetLongEdge: targetLongEdge)
     }
+#endif
 
     /// Synchronous form of `loadDisplayCGImage`. Blocks the calling thread
     /// on ImageIO, so callers run it on a dedicated decode queue
@@ -444,14 +384,11 @@ public struct FileImageSource: ImageSource {
                 return max(1, min(size, max(w, h)))
             }()
 
-            // Subsampled decode + scale-and-orient draw, only for formats
-            // in `fastThumbnailTypes` (none today: see that constant).
-            if let props, let fast = Self.fastThumbnail(src, props: props, maxPixelSize: clamped) {
-                return fast
-            }
-
             // Thumbnail path — exact flag cocktail
-            // (The viewer's display decode uses `loadDisplayCGImage`.)
+            // (The viewer's display decode uses `decodeDisplayImage`.)
+            // A subsampled `CreateImageAtIndex` decode lost for every format:
+            // it does not run in parallel, while this call scales with cores
+            // (JPEG 19/s against 144/s at 8 slots).
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

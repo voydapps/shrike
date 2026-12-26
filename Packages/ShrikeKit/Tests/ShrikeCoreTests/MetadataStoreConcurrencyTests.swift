@@ -71,7 +71,6 @@ final class MetadataStoreConcurrencyTests: XCTestCase {
             _ = await s.cachedHeaders(for: [urls[0]: Date()])
             _ = try? await s.rating(for: urls[0])
             _ = try? await s.isFlagged(urls[0])
-            _ = try? await s.recentFolders(limit: 5)
             _ = await s.records(for: urls)
         }
     }
@@ -100,7 +99,7 @@ final class MetadataStoreConcurrencyTests: XCTestCase {
                        "the database folder must really be gone")
         // May throw (SQLITE_IOERR from `PRAGMA query_only = 1`) or return
         // from the open handle; only a trap would fail this test.
-        _ = try? await store.recentFolders(limit: 3)
+        _ = try? await store.rating(for: url)
         // The rating mirrored into the file's xattr still reads. `records`
         // can answer from the open database, so check the xattr directly too.
         XCTAssertEqual(FileAttributes.rating(at: url), 4)
@@ -130,7 +129,7 @@ final class MetadataStoreConcurrencyTests: XCTestCase {
         try await store.setRating(2, for: url)
         let rating = try await store.rating(for: url)
         XCTAssertEqual(rating, 2)
-        let folders = try await store.recentFolders(limit: 5)
-        XCTAssertTrue(folders.isEmpty, "the refused insert left nothing behind")
+        let folders = try await store.tableCountsForTesting().recents
+        XCTAssertEqual(folders, 0, "the refused insert left nothing behind")
     }
 }

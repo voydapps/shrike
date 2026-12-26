@@ -27,7 +27,16 @@ import ShrikeIO
 final class FileVersionStep {
     var record: BackupRecord?
     var task: Task<Void, Never>?
-    init(record: BackupRecord? = nil) { self.record = record }
+    /// The Browser has several photos in one step: where this one is.
+    var url: URL?
+    /// Why it could not be done, for the user.
+    var problem: String?
+    var isInTrash = false
+    /// The disk is away: worth another try.
+    var isAway = false
+    /// Its file when it came back from the Trash.
+    var seen: OrientationWrites.Seen?
+    init(record: BackupRecord? = nil, _ url: URL? = nil) { self.record = record; self.url = url }
 }
 
 /// An in-place save that wrote its file but could not finish its session's UI, while
@@ -38,7 +47,6 @@ final class FileVersionStep {
 @MainActor
 struct UnclosedInPlaceWrite {
     weak var recipe: EditRecipe?
-    let url: URL
     let written: FileStamp?
 }
 
@@ -55,12 +63,30 @@ enum SaveCopy {
     static func saveUndone(_ name: String) -> String { "Save undone. “\(FileNameFit.short(name))” is back to how it was." }
     static func reverted(_ name: String) -> String { "Reverted “\(FileNameFit.short(name))” to the original." }
     static func revertUndone(_ name: String) -> String { "“\(FileNameFit.short(name))” is back to how it was before the revert." }
-    static func saveFailed(_ name: String) -> String { "Couldn't save “\(FileNameFit.short(name))”." }
-    static func undoFailed(_ name: String) -> String { "Couldn't undo — the kept copy of “\(FileNameFit.short(name))” is gone." }
+    static func saveFailed(_ name: String, error: (any Error)? = nil) -> String {
+        withReason("Couldn't save “\(FileNameFit.short(name))”.", error)
+    }
+    /// Another window moved or trashed it, or another app did.
+    static func photoGone(_ name: String, from folder: String) -> String {
+        "“\(FileNameFit.short(name))” is no longer in “\(folder)”. Nothing was saved, and your edits are still open."
+    }
+    /// `error` nil: there never was a kept copy to go back to.
+    static func undoFailed(_ name: String, error: (any Error)? = nil) -> String {
+        if error == nil || error as? BackupError == .backupMissing {
+            return "Couldn't undo — the kept copy of “\(FileNameFit.short(name))” is gone."
+        }
+        return withReason("Couldn't undo the change to “\(FileNameFit.short(name))”.", error)
+    }
+    static func revertFailed(_ name: String, error: any Error) -> String {
+        withReason("Couldn't revert “\(FileNameFit.short(name))”.", error)
+    }
+    private static func withReason(_ text: String, _ error: (any Error)?) -> String {
+        [text, error.flatMap(ErrorReason.sentence)].compactMap { $0 }.joined(separator: " ")
+    }
 
     /// The file changed on disk while it was open in edit mode.
     static func changedOnDiskTitle(_ name: String) -> String { "“\(name)” changed while you were editing it." }
-    static let changedOnDiskMessage = "Another app changed this file after you started editing. Saving applies your edits to the new version, not to the photo you edited."
+    static let changedOnDiskMessage = "This file was changed after you started editing. Saving applies your edits to the new version, not to the photo you edited."
 
     /// Title and message of the backup-failed alert.
     static func backupFailedTitle(_ name: String) -> String { "Shrike didn't save “\(name)”." }
@@ -208,8 +234,10 @@ extension ViewerWindow {
         }
     }
 
+#if DEBUG
     /// Waits for a running exit alert flow (tests).
     func waitForEditExit() async { await editExitTask?.value }
+#endif
 
     // MARK: - Save
 
@@ -232,7 +260,7 @@ extension ViewerWindow {
         guard acceptsEditSave(recipe: recipe, source: source, item: item) else { return false }
         // This session already wrote the file and changed after (its save could not finish
         // the UI): the file holds the earlier edits, so exporting would apply them twice.
-        if let write = unclosedInPlaceWrite, write.recipe === recipe, write.url == source {
+        if let write = unclosedInPlaceWrite, write.recipe === recipe {
             // "Changed on disk" only when it is known: no stamp after the write proves nothing.
             let message = write.written == nil || FileStamp(of: source) == write.written
                 ? "The photo on screen no longer matches this edit. Your edits are still open. No file was changed."
@@ -240,8 +268,13 @@ extension ViewerWindow {
             contentRoot.toast(ToastContent(message, kind: .error))
             return false
         }
+        // Another window may have moved it: that is no "changed" file, and
+        // there is nothing to make a copy from. One read for both questions,
+        // or it could leave between them.
+        let onDisk = FileStamp(of: source)
+        if onDisk == nil, await tellIfGone(source) { return false }
         // Read before the skip below: a file changed on disk is never left silently.
-        let changedOnDisk = ctrl.sourceStamp.map { FileStamp(of: source) != $0 } ?? false
+        let changedOnDisk = ctrl.sourceStamp.map { onDisk != $0 } ?? false
         // ⌘S writes only when Done would: edits that cancel out just leave.
         if !asPanel, !changedOnDisk, !(await ctrl.hasSessionContentChanges(recipe)) {
             guard acceptsEditSave(recipe: recipe, source: source, item: item) else { return false }
@@ -260,6 +293,8 @@ extension ViewerWindow {
             ImageExporter.capability(for: source, operations: operations)
         }.value
         let decision = await Task.detached(priority: .userInitiated) { SaveTarget.evaluate(source) }.value
+        // A missing file also reads as "needs a copy": no Save panel for it.
+        if await tellIfGone(source) { return false }
         guard acceptsEditSave(recipe: recipe, source: source, item: item) else { return false }
         if !asPanel, !capability.requiresCopy, case .inPlace(let format) = decision {
             if !changedOnDisk, !(await ctrl.hasSessionContentChanges(recipe)) {
@@ -277,6 +312,19 @@ extension ViewerWindow {
             return false
         }
         return await saveCopy(recipe: recipe, source: source, item: item, to: destination, format: format)
+    }
+
+    /// True, and said, when nothing is at `source` any more. Not when the error
+    /// itself knows more: where the photo is now.
+    private func tellIfGone(_ source: URL, after error: (any Error)? = nil) async -> Bool {
+        if let error = error as? FileOpsError {
+            guard case .notFound = error else { return false }
+        }
+        guard !(await RealFile.exists(source)) else { return false }
+        if !didTearDown {
+            contentRoot.toast(ToastContent(SaveCopy.photoGone(source.lastPathComponent, from: source.deletingLastPathComponent().lastPathComponent), kind: .error))
+        }
+        return true
     }
 
     /// Pure ownership check, also safe AFTER a legitimate disk commit. It
@@ -375,7 +423,7 @@ extension ViewerWindow {
                     headerPixelSizes[source] = nil
                     headerPixelSizes[list.index(of: source).flatMap { list[$0]?.primary } ?? source] = nil
                     ctrl.finalizeExit(); ended = true
-                } else { unclosedInPlaceWrite = UnclosedInPlaceWrite(recipe: recipe, url: source, written: written) }
+                } else { unclosedInPlaceWrite = UnclosedInPlaceWrite(recipe: recipe, written: written) }
             }
         }
         if let shown = displayedItem?.group.primary, GroupList.canonical(shown) == GroupList.canonical(source),
@@ -433,12 +481,16 @@ extension ViewerWindow {
         ViewerSaveCounter.running += 1
         defer { ViewerSaveCounter.running -= 1 }
         do {
-            let record = try await exporter.export(
-                recipe: recipe, from: source, to: source, format: format,
-                quality: Self.quality(for: format),
-                preserveEXIF: Prefs.editPreserveEXIFOnSave, stripGPS: Prefs.editStripGPSOnSave
-            )
+            let before = FileStamp(of: source)
+            let record = try await SlowWork.watch("Saving “\(FileNameFit.short(name))”", on: contentRoot.toastHost) {
+                try await exporter.export(
+                    recipe: recipe, from: source, to: source, format: format,
+                    quality: Self.quality(for: format),
+                    preserveEXIF: Prefs.editPreserveEXIFOnSave, stripGPS: Prefs.editStripGPSOnSave
+                )
+            }
             let written = FileStamp(of: source)
+            await OrientationWrites.rewrote(source, before, written)
             // The exporter may have committed A after its viewer moved to B.
             // That is a disk success, but does not authorize B UI or navigation.
             switch await regainsSaveOwnership(recipe: recipe, source: source, item: item, written: written) {
@@ -459,7 +511,7 @@ extension ViewerWindow {
             didChangeFileOnDisk(source, fit: true)
             if let record {
                 registerVersionUndo(url: source, step: FileVersionStep(record: record), actionName: "Save",
-                                    undoToast: SaveCopy.saveUndone(name), redoToast: SaveCopy.saved(name))
+                                    undoToast: SaveCopy.saveUndone, redoToast: SaveCopy.saved)
                 // Undo undoes this save only; the toast goes when anything else changes the stack.
                 showUndoToast(ToastContent(SaveCopy.saved(name), actionTitle: "Undo"))
             } else {
@@ -468,6 +520,7 @@ extension ViewerWindow {
             }
             return true
         } catch ExportError.backupFailed(let underlying) {
+            if await tellIfGone(source) { return false }
             guard ownsEditSave(recipe: recipe, source: source, item: item) else {
                 // No alert: its Save Copy… would act on the photo shown now.
                 if !didTearDown { contentRoot.toast(ToastContent(SaveCopy.backupFailedTitle(name), kind: .error)) }
@@ -488,7 +541,7 @@ extension ViewerWindow {
             return false
         } catch {
             // Said even when the window has moved on: a failed save is never silent.
-            if !didTearDown { contentRoot.toast(ToastContent(SaveCopy.saveFailed(name), kind: .error)) }
+            if await !tellIfGone(source, after: error), !didTearDown { contentRoot.toast(ToastContent(SaveCopy.saveFailed(name, error: error), kind: .error)) }
             return false
         }
     }
@@ -509,11 +562,13 @@ extension ViewerWindow {
         ViewerSaveCounter.running += 1
         defer { ViewerSaveCounter.running -= 1 }
         do {
-            try await exporter.export(
-                recipe: recipe, from: source, to: destination, format: format,
-                quality: Self.quality(for: format),
-                preserveEXIF: Prefs.editPreserveEXIFOnSave, stripGPS: Prefs.editStripGPSOnSave
-            )
+            _ = try await SlowWork.watch("Saving “\(FileNameFit.short(destination.lastPathComponent))”", on: contentRoot.toastHost) {
+                try await exporter.export(
+                    recipe: recipe, from: source, to: destination, format: format,
+                    quality: Self.quality(for: format),
+                    preserveEXIF: Prefs.editPreserveEXIFOnSave, stripGPS: Prefs.editStripGPSOnSave
+                )
+            }
         } catch ExportError.backupFailed(let underlying) {
             guard ownsEditSave(recipe: recipe, source: source, item: item) else {
                 // No alert over the photo shown now, but a failed save is never silent.
@@ -528,7 +583,7 @@ extension ViewerWindow {
             return false
         } catch {
             // Said even when the window has moved on: a failed save is never silent.
-            if !didTearDown { contentRoot.toast(ToastContent(SaveCopy.saveFailed(destination.lastPathComponent), kind: .error)) }
+            if await !tellIfGone(source, after: error), !didTearDown { contentRoot.toast(ToastContent(SaveCopy.saveFailed(destination.lastPathComponent, error: error), kind: .error)) }
             return false
         }
         guard ownsEditSave(recipe: recipe, source: source, item: item) else {
@@ -538,6 +593,7 @@ extension ViewerWindow {
             return false
         }
         contentRoot.editModeController.finalizeExit()
+        SwappedPhotos.announce([destination])   // it may have replaced another photo
         if list.index(of: destination) != nil {
             didChangeFileOnDisk(destination, fit: false)
         } else if GroupList.canonical(destination.deletingLastPathComponent())
@@ -604,18 +660,23 @@ extension ViewerWindow {
                 buttons: [.cancel(), ShrikeAlert.Button("Revert", role: .default)]
             )
             guard choice == 1 else { return }
-            watcherScope.ignore(paths: [url], for: .seconds(2))
-            do {
-                let preRevert = try await store.revertToOriginal(url)
-                self.didChangeFileOnDisk(url, fit: false)
-                self.registerVersionUndo(url: url, step: FileVersionStep(record: preRevert),
-                                         actionName: "Revert to Original",
-                                         undoToast: SaveCopy.revertUndone(name),
-                                         redoToast: SaveCopy.reverted(name))
-                self.showUndoToast(ToastContent(SaveCopy.reverted(name), actionTitle: "Undo"))
-            } catch {
-                self.contentRoot.toast(ToastContent("Couldn't revert “\(name)”.", kind: .error))
-            }
+            // In line with the turns of this photo, whatever window they come from.
+            self.flushPendingOrientation()
+            await OrientationWrites.rotate([url], owner: nil) { [weak self] entry in
+                guard let self else { return }
+                self.watcherScope.ignore(paths: [url], for: .seconds(2))
+                do {
+                    let preRevert = try await OrientationWrites.revert(url, name, in: store, entry, on: self.contentRoot.toastHost)
+                    self.didChangeFileOnDisk(url, fit: false)
+                    self.registerVersionUndo(url: url, step: FileVersionStep(record: preRevert),
+                                             actionName: "Revert to Original",
+                                             undoToast: SaveCopy.revertUndone,
+                                             redoToast: SaveCopy.reverted)
+                    self.showUndoToast(ToastContent(SaveCopy.reverted(name), actionTitle: "Undo"))
+                } catch {
+                    self.contentRoot.toast(ToastContent(SaveCopy.revertFailed(name, error: error), kind: .error))
+                }
+            }.value
         }
     }
 
@@ -623,54 +684,58 @@ extension ViewerWindow {
 
     /// Registers "Undo <actionName>": puts `step`'s bytes back. The inverse
     /// is registered inside the undo (so it lands on the redo stack) and
-    /// is filled by the swap's safety copy.
+    /// is filled by the swap's safety copy. The toasts get the name the photo has then.
     func registerVersionUndo(url: URL, step: FileVersionStep, actionName: String,
-                             undoToast: String?, redoToast: String?) {
-        windowUndoManager.registerUndo(withTarget: self) { target in
+                             undoToast: ((String) -> String)?, redoToast: ((String) -> String)?) {
+        // The step is the target, so that an Undo that did nothing can take it away.
+        windowUndoManager.registerUndo(withTarget: step) { [weak self, step] _ in
             MainActor.assumeIsolated {
-                target.swapFileVersion(url: url, from: step, actionName: actionName,
-                                       toast: undoToast, inverseToast: redoToast)
+                self?.swapFileVersion(url: url, from: step, actionName: actionName,
+                                      toast: undoToast, inverseToast: redoToast)
             }
         }
         windowUndoManager.setActionName(actionName)
     }
 
     private func swapFileVersion(url: URL, from step: FileVersionStep, actionName: String,
-                                 toast: String?, inverseToast: String?) {
-        let inverse = FileVersionStep()
+                                 toast: ((String) -> String)?, inverseToast: ((String) -> String)?) {
+        let inverse = FileVersionStep(), isUndo = windowUndoManager.isUndoing
         registerVersionUndo(url: url, step: inverse, actionName: actionName,
                             undoToast: inverseToast, redoToast: toast)
         let store = services.backupStore
-        let name = url.lastPathComponent
-        inverse.task = Task { @MainActor [weak self] in
-            await step.task?.value
-            guard let store, let record = step.record else {
-                self?.contentRoot.toast(ToastContent(SaveCopy.undoFailed(name), kind: .error))
+        inverse.task = OrientationWrites.rotate([url], owner: nil, after: step.task) { [weak self] entry in
+            let at = await OrientationWrites.restore(step, url, into: inverse, from: store, in: entry, host: self?.contentRoot.toastHost, scope: self?.watcherScope)
+            guard let self else { return }
+            guard let at else {
+                // Nothing was done, so there is nothing to do again.
+                self.windowUndoManager.removeAllActions(withTarget: inverse)
+                if isUndo, inverse.isAway {
+                    self.registerVersionUndo(url: url, step: step, actionName: actionName, undoToast: toast, redoToast: inverseToast)
+                }
+                self.contentRoot.toast(ToastContent(inverse.problem ?? "", kind: .error))
+                if inverse.isInTrash { self.contentRoot.toastHost.inTrash = [url] }
                 return
             }
-            self?.watcherScope.ignore(paths: [url], for: .seconds(2))
-            do {
-                inverse.record = try await store.restore(record)
-                self?.didChangeFileOnDisk(url, fit: false)
-                if let toast { self?.contentRoot.toast(ToastContent(toast)) }
-            } catch {
-                self?.contentRoot.toast(ToastContent(SaveCopy.undoFailed(name), kind: .error))
-            }
+            self.didChangeFileOnDisk(at, fit: false)
+            if let toast { self.contentRoot.toast(ToastContent(toast(at.lastPathComponent))) }
         }
         pendingFileVersionTask = inverse.task
     }
 
+#if DEBUG
     /// Waits for the latest undo / redo file swap (tests).
     func waitForFileVersionSwap() async {
         await pendingFileVersionTask?.value
     }
+#endif
 
     // MARK: - Refresh after file changes
 
     /// Evicts both caches for `url`, redraws it when it is on screen
     /// (at Fit after a save) and reads its pencil state again.
-    func didChangeFileOnDisk(_ url: URL, fit: Bool) {
-        let key = refreshFileMarks(url)
+    /// `tells`: the Browser and the other windows, too.
+    func didChangeFileOnDisk(_ url: URL, fit: Bool, tells: Bool = true) {
+        let key = refreshFileMarks(url, tells: tells)
         headerPixelSizes[url] = nil
         headerPixelSizes[key] = nil
         if displayedItem?.group.primary == key { contentRoot.reloadInspectorFile() }
@@ -680,12 +745,13 @@ extension ViewerWindow {
         } else {
             evictFromDecodeCache(url)
         }
+        if tells { SwappedPhotos.announce([url]) }
     }
 
     /// The thumbnail (filmstrip and Browser) and pencil mark of `url`, without touching
     /// what the viewer draws. Returns the list's key for `url`.
     @discardableResult
-    func refreshFileMarks(_ url: URL) -> URL {
+    func refreshFileMarks(_ url: URL, tells: Bool = true) -> URL {
         let cache = services.thumbnailCache
         // The strip cell asks again once the old thumbnail is gone.
         Task { [weak self] in
@@ -695,7 +761,7 @@ extension ViewerWindow {
         }
         let key = list.index(of: url).flatMap { list[$0]?.primary } ?? url
         refreshBackupState(key)
-        pairedBrowser?.fileContentsChanged([url, key])
+        if tells { pairedBrowser?.fileContentsChanged([url, key]) }
         return key
     }
 

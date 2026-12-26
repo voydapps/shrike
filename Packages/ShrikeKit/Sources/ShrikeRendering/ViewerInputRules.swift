@@ -14,6 +14,7 @@
 
 import Foundation
 import CoreGraphics
+import ShrikeCore
 
 // MARK: - Scroll routing
 
@@ -268,7 +269,7 @@ public enum ZoomLadder {
         if fit > 0, !all.contains(where: { abs($0 - fit) <= fit * epsilon }) {
             all.append(fit)
         }
-        return all.sorted()
+        return all.coldSorted()
     }
 
     public static func lowest(fit: Double) -> Double { min(fit, 0.25) }

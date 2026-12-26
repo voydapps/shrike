@@ -292,7 +292,7 @@ public enum SpecialKey {
 
 // MARK: - Table
 
-public struct ShortcutRow: Hashable, Sendable {
+public struct ShortcutRow: Equatable, Sendable {
     public let command: ShrikeCommand
     public let context: ShortcutContext
     public let binding: KeyBinding
@@ -406,10 +406,19 @@ public enum ShortcutTable {
     // swiftlint:disable:next function_body_length
     private static func makeRows(fastStone fs: Bool) -> [ShortcutRow] {
         var rows: [ShortcutRow] = []
-        func add(_ c: ShrikeCommand, _ ctx: ShortcutContext, _ keys: KeyBinding...) {
-            for k in keys { rows.append(ShortcutRow(command: c, context: ctx, binding: k)) }
+        // One function per number of keys, and a key is made in there: with an array and a
+        // `KeyBinding` at each of the 200 calls this was the largest function of the app.
+        typealias Key = (key: String, modifiers: NSEvent.ModifierFlags)
+        @inline(never) func add(_ c: ShrikeCommand, _ ctx: ShortcutContext, _ key: Key) {
+            rows.append(ShortcutRow(command: c, context: ctx, binding: KeyBinding(key.key, key.modifiers)))
         }
-        func k(_ key: String, _ m: NSEvent.ModifierFlags = []) -> KeyBinding { KeyBinding(key, m) }
+        @inline(never) func add(_ c: ShrikeCommand, _ ctx: ShortcutContext, _ key: Key, _ second: Key) {
+            add(c, ctx, key); add(c, ctx, second)
+        }
+        @inline(never) func add(_ c: ShrikeCommand, _ ctx: ShortcutContext, _ key: Key, _ second: Key, _ third: Key) {
+            add(c, ctx, key, second); add(c, ctx, third)
+        }
+        @inline(__always) func k(_ key: String, _ m: NSEvent.ModifierFlags = []) -> Key { (key, m) }
         // ⌥⌘1 … ⌥⌘9 in both presets;
         // FastStone adds E / ⌥2 … ⌥9.
         func addExternalEditors(_ ctx: ShortcutContext) {
@@ -541,7 +550,7 @@ public enum ShortcutTable {
 
         // ---------------- Browser ----------------
         let b = ShortcutContext.browser
-        add(.openSelection, b, k(K.returnKey), k(K.enter), k(K.down, cmd), k(K.space))
+        add(.openSelection, b, k(K.returnKey), k(K.enter)); add(.openSelection, b, k(K.down, cmd), k(K.space))
         add(.showInBrowser, b, k("b", cmd))
         add(.enclosingFolder, b, k(K.up, cmd))
         add(.back, b, k("[", cmd))

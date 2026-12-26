@@ -15,7 +15,7 @@ import ShrikeCore
 
 // MARK: - BrowserAction
 
-public enum BrowserAction: Sendable, Hashable {
+public enum BrowserAction: Sendable, Equatable {
     // Navigation / selection
     case selectNext
     case selectPrev

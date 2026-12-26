@@ -80,7 +80,9 @@ final class SaveFlowTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
+    /// 15 s: the viewer starts its folder watcher on the main thread, and with a busy
+    /// file-system events service that alone took 3.5 s.
+    private func waitUntil(_ timeout: TimeInterval = 15, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -805,5 +807,311 @@ extension SaveFlowTests {
         XCTAssertTrue(second)
         XCTAssertFalse(content.isEditModeActive)
         XCTAssertEqual(try orientedSize(url), CGSize(width: 16, height: 8), "rotate back + ⌘S writes")
+    }
+
+    // MARK: The edited photo leaves its folder
+
+    /// An Undo that did nothing offers no Redo. With the disk away it stays, for when the disk is back.
+    func testARefusedUndoOfASave() async throws {
+        let volumes = root.appendingPathComponent("Volumes", isDirectory: true), usb = volumes.appendingPathComponent("usb", isDirectory: true)
+        dir = usb.appendingPathComponent("Photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        FileOps.volumes = volumes.standardizedFileURL.path + "/"
+        defer { FileOps.volumes = "/Volumes/" }
+        let url = dir.appendingPathComponent("a.jpg"), away = root.appendingPathComponent("away")
+        let original = try Self.writeImage(url, type: .jpeg)
+        let viewer = try await viewer(url, store: store), manager = viewer.undoManagerForTesting
+        defer { viewer.close() }
+        try await enterEditWithRotate(viewer, url: url)
+        let saved = await viewer.saveEditedFile(asPanel: false)
+        XCTAssertTrue(saved)
+        let turned = try Data(contentsOf: url)
+
+        try FileManager.default.moveItem(at: usb, to: away)
+        viewer.performUndo()
+        await viewer.waitForFileVersionSwap()
+        XCTAssertEqual(toast(viewer), "Couldn't undo the change to “a.jpg”. Its folder can't be found.")
+        XCTAssertTrue(manager.canUndo)
+        XCTAssertFalse(manager.canRedo)
+        try FileManager.default.moveItem(at: away, to: usb)
+        viewer.performUndo()
+        await viewer.waitForFileVersionSwap()
+        XCTAssertEqual(try Data(contentsOf: url), original)
+
+        viewer.performRedo()
+        await viewer.waitForFileVersionSwap()
+        XCTAssertEqual(try Data(contentsOf: url), turned)
+
+        try FileManager.default.moveItem(at: url, to: dir.appendingPathComponent("b.jpg"))
+        viewer.performUndo()
+        await viewer.waitForFileVersionSwap()
+        XCTAssertEqual(toast(viewer), "Couldn't undo the change to “a.jpg”. It is no longer in its folder.")
+        XCTAssertFalse(manager.canUndo)
+        XCTAssertFalse(manager.canRedo)
+    }
+
+    /// Three photos, the middle one shown and turned in an open edit.
+    private func editingTheMiddleOne() async throws -> (viewer: ViewerWindow, urls: [URL], away: URL) {
+        let urls = ["a.jpg", "b.jpg", "c.jpg"].map { dir.appendingPathComponent($0) }
+        for url in urls { try Self.writeImage(url, type: .jpeg) }
+        var services = ShrikeServices.makeDefault()
+        services.backupStore = store
+        let viewer = ViewerWindow(groups: urls.map { ImageGroup(primary: $0) }, startIndex: 1, services: services)
+        viewer.savePanelResponderForTesting = { _, _ in XCTFail("no Save panel for a photo that is gone"); return nil }
+        try await enterEditWithRotate(viewer, url: urls[1])
+        return (viewer, urls, root.appendingPathComponent("\(UUID().uuidString).jpg"))
+    }
+
+    private func names(_ viewer: ViewerWindow) -> [String] { viewer.groups.map(\.primary.lastPathComponent) }
+
+    private func toast(_ viewer: ViewerWindow) -> String? { viewer.contentRootForTesting.toastHost.content?.message }
+
+    func testAnOpenEditKeepsItsPhotoAndSavesItWhenItIsBack() async throws {
+        let (viewer, urls, away) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        let editor = viewer.contentRootForTesting.editModeController
+        await editor.settleForTesting()
+        let hint = editor.chromeState.savePolicy
+        try FileManager.default.moveItem(at: urls[1], to: away)
+        viewer.handleFolderChange(FolderChange(removed: [urls[1]]), in: dir)
+        try FileManager.default.removeItem(at: urls[0])
+        viewer.handleFolderChange(FolderChange(removed: [urls[0], urls[1]]), in: dir)
+        let idle = await waitUntil { viewer.navCoalescer.isIdle && viewer.reportsInWorkForTesting == 0 }
+        XCTAssertTrue(idle)
+        XCTAssertEqual(names(viewer), ["b.jpg", "c.jpg"])
+        XCTAssertEqual(viewer.displayedItem?.group.primary, urls[1])
+        XCTAssertEqual(viewer.title, "b.jpg")
+        XCTAssertTrue(editor.isActive)
+
+        editor.appendSnapped90(quarters: 2)
+        await editor.settleForTesting()
+        XCTAssertEqual(editor.chromeState.savePolicy, hint, "nothing new is known about a photo that is not there")
+        XCTAssertFalse(editor.chromeState.requiresCopy)
+        for asPanel in [false, true] {
+            viewer.contentRootForTesting.toastHost.dismiss()
+            let saved = await viewer.saveEditedFile(asPanel: asPanel)
+            XCTAssertFalse(saved)
+            XCTAssertEqual(toast(viewer), SaveCopy.photoGone("b.jpg", from: "Photos"))
+            XCTAssertTrue(editor.isActive)
+        }
+
+        try FileManager.default.moveItem(at: away, to: urls[1])
+        viewer.handleFolderChange(FolderChange(added: [urls[1]]), in: dir)
+        let settled = await waitUntil { viewer.navCoalescer.isIdle && viewer.scansForTesting == 0 && viewer.reportsInWorkForTesting == 0 }
+        XCTAssertTrue(settled)
+        let before = try Data(contentsOf: urls[1]), saved = await viewer.saveEditedFile(asPanel: false)
+        XCTAssertTrue(saved, toast(viewer) ?? "-")
+        XCTAssertNotEqual(try Data(contentsOf: urls[1]), before)
+        XCTAssertEqual(names(viewer), ["b.jpg", "c.jpg"])
+    }
+
+    /// Cancel, ← and ⌘W with Don't Save: the window goes where it was asked to go.
+    func testTheEndOfTheEditLetsThePhotoGo() async throws {
+        EditExitModal.responderForTesting = { _ in .discard }
+        defer { EditExitModal.responderForTesting = nil }
+        for (step, shown) in [("cancel", "c.jpg"), ("back", "a.jpg"), ("close", nil), ("folder", nil), ("again", "b.jpg")] as [(String, String?)] {
+            let (viewer, urls, away) = try await editingTheMiddleOne()
+            defer { viewer.close() }
+            try FileManager.default.moveItem(at: urls[1], to: away)
+            viewer.handleFolderChange(step == "folder" ? FolderChange(folderEvent: .deleted) : FolderChange(removed: [urls[1]]), in: dir)
+            XCTAssertEqual(viewer.displayedItem?.group.primary, urls[1], step)
+            switch step {
+            case "back": viewer.dispatch(.prevImage)
+            case "close": XCTAssertFalse(viewer.shouldCloseResolvingEdits())
+            default:
+                if step == "folder" { try FileManager.default.removeItem(at: dir) }
+                if step == "again" { try FileManager.default.moveItem(at: away, to: urls[1]) }
+                viewer.contentRootForTesting.editModeController.attemptExit(reason: .userToggled)
+            }
+            let went = await waitUntil {
+                switch step {
+                case "close": viewer.didTearDown
+                case "folder": viewer.isShowingEmptyState
+                default: viewer.navCoalescer.isIdle && viewer.displayedItem?.group.primary.lastPathComponent == shown && viewer.groups.count == (step == "again" ? 3 : 2)
+                    && (step == "back" || !viewer.contentRootForTesting.isEditModeActive)
+                }
+            }
+            XCTAssertTrue(went, "\(step): \(viewer.title) \(names(viewer))")
+            if step == "cancel" { XCTAssertEqual(toast(viewer), "“b.jpg” was moved or deleted.") }
+            if step == "folder" {
+                XCTAssertEqual(viewer.emptyStateView?.title, "“Photos” is no longer available.")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+        }
+    }
+
+    func testTheEditFollowsARenameOfItsPhoto() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        let to = dir.appendingPathComponent("z.jpg"), before = try Data(contentsOf: urls[1])
+        try FileManager.default.moveItem(at: urls[1], to: to)
+        viewer.handleFolderChange(FolderChange(renamed: [.init(from: urls[1], to: to)]), in: dir)
+        let idle = await waitUntil { viewer.navCoalescer.isIdle && viewer.reportsInWorkForTesting == 0 }
+        XCTAssertTrue(idle)
+        let saved = await viewer.saveEditedFile(asPanel: false)
+        XCTAssertTrue(saved, toast(viewer) ?? "-")
+        XCTAssertNotEqual(try Data(contentsOf: to), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: urls[1].path))
+    }
+
+    /// A Trash or Move of another photo that fails, or is undone, while the edit is open.
+    func testAPhotoThatComesBackDoesNotEndTheEdit() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        let other = dir.appendingPathComponent("0.jpg")
+        try Self.writeImage(other, type: .jpeg)
+        viewer.reinsert([RemovedGroup(index: 0, group: ImageGroup(primary: other))])
+        let idle = await waitUntil { viewer.navCoalescer.isIdle }
+        XCTAssertTrue(idle)
+        XCTAssertEqual(viewer.displayedItem?.group.primary, urls[1])
+        XCTAssertEqual(viewer.displayedItem?.listIndex, 2)
+        let saved = await viewer.saveEditedFile(asPanel: false)
+        XCTAssertTrue(saved, toast(viewer) ?? "-")
+    }
+
+    /// A focused slider gets the arrow keys before the window does. Real key events, through the window.
+    func testArrowKeysMoveAFocusedSlider() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        let editor = viewer.contentRootForTesting.editModeController
+        editor.selectTool(.color)
+        await editor.settleForTesting()
+        let panel = try XCTUnwrap(editor._installedToolForTesting as? ColorAdjustPanel), slider = panel.slidersForTesting[0]
+        XCTAssertTrue(viewer.makeFirstResponder(slider))
+        for (code, scalar) in [(UInt16(124), NSRightArrowFunctionKey), (123, NSLeftArrowFunctionKey)] {
+            let before = slider.doubleValue, text = String(UnicodeScalar(UInt16(scalar))!)
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0, windowNumber: viewer.windowNumber,
+                                                       context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            let recipe = try XCTUnwrap(editor.recipe), was = await recipe.snapshot()
+            viewer.sendEvent(event)
+            let end = Date().addingTimeInterval(5)
+            while await recipe.snapshot() == was, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
+            let now = await recipe.snapshot()
+            XCTAssertNotEqual(now, was, "the edit has the new value, not only the knob")
+            if code == 124 { XCTAssertGreaterThan(slider.doubleValue, before) } else { XCTAssertLessThan(slider.doubleValue, before) }
+            XCTAssertNil(viewer.editExitTask, "the photo stays, and nothing is asked")
+        }
+        XCTAssertEqual(viewer.displayedItem?.group.primary, urls[1])
+        // Off the slider they go to the next photo, as before.
+        EditExitModal.responderForTesting = { _ in .cancel }
+        defer { EditExitModal.responderForTesting = nil }
+        viewer.makeFirstResponder(viewer.canvasResponder)
+        XCTAssertTrue(viewer.handleKeySnapshot(KeyEventSnapshot(key: SpecialKey.right, modifiers: [])))
+        XCTAssertNotNil(viewer.editExitTask)
+        await viewer.waitForEditExit()
+    }
+
+    /// The photo's file gets another content during the edit: the window goes on showing the edit.
+    func testAnEditIsNotDrawnOverByItsFile() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        let editor = viewer.contentRootForTesting.editModeController, view = viewer.imageViewForTesting
+        await editor.settleForTesting()
+        let turned = await waitUntil { (view.image?.height ?? 0) > (view.image?.width ?? 0) }
+        XCTAssertTrue(turned, "the preview of the turn is on the screen")
+        _ = try rewriteBehindTheEditorsBack(urls[1])
+        viewer.handleFolderChange(FolderChange(modified: [urls[1]]), in: dir)
+        viewer.didChangeFileOnDisk(urls[1], fit: false)
+        let done = await waitUntil { viewer.reportsInWorkForTesting == 0 && viewer.navCoalescer.isIdle }
+        XCTAssertTrue(done)
+        let size = try XCTUnwrap(view.image.map { CGSize(width: $0.width, height: $0.height) })
+        XCTAssertGreaterThan(size.height, size.width, "still the edit")
+        editor.finalizeExit()
+        let fresh = await waitUntil { viewer.contentRootForTesting.pictureReadAt.stamp == FileContentStamp.read(urls[1]) }
+        XCTAssertTrue(fresh, "after the edit the file is drawn as it is now")
+    }
+
+    /// The file holds the edit already, and got another name meanwhile: Save would apply it twice.
+    func testAWrittenEditIsNotAppliedTwiceAfterARename() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        defer { viewer.close() }
+        viewer.unclosedInPlaceWrite = UnclosedInPlaceWrite(recipe: viewer.contentRootForTesting.editModeController.recipe, written: FileStamp(of: urls[1]))
+        let to = dir.appendingPathComponent("z.jpg"), before = try Data(contentsOf: urls[1])
+        try FileManager.default.moveItem(at: urls[1], to: to)
+        viewer.handleFolderChange(FolderChange(renamed: [.init(from: urls[1], to: to)]), in: dir)
+        let idle = await waitUntil { viewer.navCoalescer.isIdle && viewer.reportsInWorkForTesting == 0 }
+        XCTAssertTrue(idle)
+        viewer.alertResponderForTesting = { _ in XCTFail("no question"); return 1 }
+        let saved = await viewer.saveEditedFile(asPanel: false)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try Data(contentsOf: to), before)
+    }
+
+    /// One step for two photos: the first can't be undone for good, the disk of the second is away.
+    func testTheStepOfSeveralPhotosStaysForTheOneOnTheDisk() async throws {
+        let volumes = root.appendingPathComponent("Volumes", isDirectory: true), usb = volumes.appendingPathComponent("usb", isDirectory: true)
+        try FileManager.default.createDirectory(at: usb, withIntermediateDirectories: true)
+        FileOps.volumes = volumes.standardizedFileURL.path + "/"
+        defer { FileOps.volumes = "/Volumes/" }
+        let here = dir.appendingPathComponent("a.jpg"), there = usb.appendingPathComponent("b.jpg")
+        for url in [here, there] { try Self.writeImage(url, type: .jpeg) }
+        let record = try await store.backup(there, reason: .rotate)
+        var services = ShrikeServices.makeDefault()
+        services.backupStore = store
+        let browser = BrowserWindowController(services: services, initialFolder: dir)
+        defer { browser.close() }
+        browser.registerFileVersionUndo([FileVersionStep(record: nil, here), FileVersionStep(record: record, there)], actionName: "Rotate")
+        let manager = try XCTUnwrap(browser.window?.undoManager)
+        try FileManager.default.moveItem(at: usb, to: root.appendingPathComponent("away"))
+        manager.undo()
+        let refused = await waitUntil { browser.toastHost.content != nil }
+        XCTAssertTrue(refused)
+        XCTAssertTrue(manager.canUndo)
+        XCTAssertFalse(manager.canRedo)
+        try FileManager.default.moveItem(at: root.appendingPathComponent("away"), to: usb)
+
+        // One comes back, the other one is on the disk that is away: a step stays for that one.
+        let near = dir.appendingPathComponent("c.jpg"), old = try Self.writeImage(near, type: .jpeg), rotator = LosslessRotator(backupStore: store)
+        let kept = try await rotator.rotate(url: near, quarters: 1).backup, far = try await rotator.rotate(url: there, quarters: 1).backup
+        XCTAssertNotEqual(try Data(contentsOf: near), old)
+        manager.removeAllActions()
+        browser.registerFileVersionUndo([FileVersionStep(record: kept, near), FileVersionStep(record: far, there)], actionName: "Rotate")
+        try FileManager.default.moveItem(at: usb, to: root.appendingPathComponent("away"))
+        manager.undo()
+        await browser.waitForOrientationWrites()
+        XCTAssertEqual(try Data(contentsOf: near), old)
+        XCTAssertTrue(manager.canUndo, "for the photo on the disk")
+    }
+
+    /// Reading the stars again looks through the whole list: once for all photos, not once for each.
+    func testManyTurnedPhotosAreToldOnce() async throws {
+        let (viewer, urls, _) = try await editingTheMiddleOne()
+        viewer.contentRootForTesting.editModeController.finalizeExit()
+        let browser = BrowserWindowController(services: viewer.services, initialFolder: dir)
+        defer { browser.close(); viewer.close() }
+        viewer.pair(with: browser)
+        let loaded = await waitUntil { browser.contentController.visibleItems.count == 3 && viewer.navCoalescer.isIdle }
+        XCTAssertTrue(loaded)
+        nonisolated(unsafe) var told: [[URL]] = []
+        let token = NotificationCenter.default.addObserver(forName: SwappedPhotos.notification, object: nil, queue: nil) { note in
+            let urls = note.userInfo?["urls"] as? [URL] ?? []
+            told.append(urls)
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let listings = browser.folderRequestGeneration
+        browser.fileVersionsLanded(urls: urls)
+        let listed = await waitUntil { browser.folderRequestGeneration > listings }
+        XCTAssertTrue(listed)
+        for _ in 0..<50 { await Task.yield() }   // a second listing would have begun by now
+        XCTAssertEqual(told, [urls])
+        XCTAssertEqual(browser.folderRequestGeneration, listings + 1, "the folder is listed once")
+    }
+
+    /// Another app saved the photo right before the edit, and the picture on the screen is the old one still.
+    func testAfterCancelTheNewPhotoIsShownAlsoWhenItChangedBeforeTheEdit() async throws {
+        let url = dir.appendingPathComponent("before.jpg")
+        try Self.writeImage(url, type: .jpeg)
+        let viewer = try await viewer(url, store: store)
+        defer { viewer.close() }
+        viewer.stopWatching()
+        viewer.watchedFolderPath = dir.standardizedFileURL.path
+        _ = try rewriteBehindTheEditorsBack(url)
+        try await enterEditWithRotate(viewer, url: url)
+        viewer.handleFolderChange(FolderChange(modified: [url]), in: dir)
+        let settled = await waitUntil { viewer.reportsInWorkForTesting == 0 }
+        XCTAssertTrue(settled)
+        viewer.contentRootForTesting.editModeController.finalizeExit()
+        let fresh = await waitUntil(5) { viewer.contentRootForTesting.pictureReadAt.stamp == FileContentStamp.read(url) }
+        XCTAssertTrue(fresh, "Cancel does not bring the old picture back")
     }
 }

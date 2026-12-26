@@ -226,6 +226,7 @@ enum RenameRecoveryPresenter {
                 }
             }
         }
+        let previewsKept = KeptPhotosPresenter.debugPreviewIfAsked()
         // Look check only: `-ShrikeDebugRecoveryPreview sheet|sheetOneFolder|toast` shows fake notices 3 s after launch.
         if let i = CommandLine.arguments.firstIndex(of: "-ShrikeDebugRecoveryPreview"), i + 1 < CommandLine.arguments.count {
             let kind = CommandLine.arguments[i + 1]
@@ -237,6 +238,7 @@ enum RenameRecoveryPresenter {
             }
             return
         }
+        if previewsKept { return }
         #endif
         let metadata = services.metadataStore
         let backups = services.backupStore ?? .shared
@@ -244,20 +246,48 @@ enum RenameRecoveryPresenter {
         Task.detached(priority: .utility) {
             try? await Task.sleep(for: delay)
             // The real stores: with nil stores the name comes back but its backups, rating and tags do not.
-            let recovery = await FileOps(metadata: metadata, backups: backups).recoverRenames()
+            let ops = FileOps(metadata: metadata, backups: backups)
+            let recovery = await ops.recoverRenames()
+            // After it: photos that are at their place after all are not kept any more.
+            let kept = KeptPhoto.group(await backups.heldPhotos())
             let (items, temporaries) = RenameRecoveryNotice.items(from: recovery)
-            guard let notice = RenameRecoveryNotice.make(items: items, backupsNotSaved: recovery.backupsNotSaved,
-                                                         historyNotRestored: recovery.historyNotRestored) else { return }
-            await MainActor.run { present(notice, temporaries: temporaries) }
+            let notice = RenameRecoveryNotice.make(items: items, backupsNotSaved: recovery.backupsNotSaved,
+                                                   historyNotRestored: recovery.historyNotRestored)
+            await MainActor.run {
+                // First: a photo that is not in its folder.
+                KeptPhotosPresenter.presentAtLaunch(kept, work: .real(backups, ratings: metadata))
+                if let notice { present(notice, temporaries: temporaries) }
+            }
+            // After both have read what is there.
+            await BackupCleanUp.everyDay(ops)
         }
     }
 
     /// How long the counts-only toast stays: four sentences.
     static let toastDuration: TimeInterval = 8.0
 
-    /// The notice waiting for a host window, and the observers that wake it.
-    private static var pending: (notice: RenameRecoveryNotice, temporaries: [URL])?
+    /// One notice of the launch. `start` shows it and calls the closure when
+    /// its sheet, and what followed from it, is over.
+    typealias Start = @MainActor (NSWindow, @escaping @MainActor () -> Void) -> Void
+    /// Waiting for a host window, first one first; never two at once.
+    private static var queue: [Start] = []
+    private static var isShowing = false
     private static var observers: [any NSObjectProtocol] = []
+    /// From the end of one notice to the next: its result toast is gone then.
+    static var gap: Duration = .seconds(10)
+    #if DEBUG
+    /// Tests start with nothing waiting and nothing shown.
+    static func resetForTesting() {
+        queue = []
+        isShowing = false
+        round &+= 1
+    }
+    #endif
+    /// Of the reset: a gap that began before it changes nothing after it.
+    private static var round = 0
+
+    /// Test seam: the window to use.
+    static var hostForTesting: (() -> NSWindow?)?
 
     /// The windows in the order the rule reads them: key, main, then front to back.
     private static func orderedCandidates() -> [NSWindow] {
@@ -275,6 +305,7 @@ enum RenameRecoveryPresenter {
 
     /// The host by that rule, or nil (wait).
     static func hostWindow() -> NSWindow? {
+        if let hostForTesting { return hostForTesting() }
         let windows = orderedCandidates()
         let facts = windows.map {
             RenameRecoveryHost.Candidate(kind: kind(of: $0), isOnScreen: $0.isVisible && !$0.isMiniaturized,
@@ -284,12 +315,16 @@ enum RenameRecoveryPresenter {
         return windows[index]
     }
 
-    /// Shows the notice now if a host is on screen, else waits for a window
-    /// to become key or main, or for a sheet to end. No timer.
     static func present(_ notice: RenameRecoveryNotice, temporaries: [URL]) {
-        pending = (notice, temporaries)
+        enqueue { window, done in show(notice, temporaries: temporaries, on: window, done: done) }
+    }
+
+    /// Shows the notice now if a host is on screen and no other notice is up,
+    /// else waits for a window to become key or main, or for a sheet to end.
+    static func enqueue(_ start: @escaping Start) {
+        queue.append(start)
         tryPresent()
-        guard pending != nil, observers.isEmpty else { return }
+        guard !queue.isEmpty, observers.isEmpty else { return }
         let names: [Notification.Name] = [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
                                           NSWindow.didEndSheetNotification, NSWindow.didDeminiaturizeNotification]
         observers = names.map {
@@ -305,33 +340,50 @@ enum RenameRecoveryPresenter {
         DispatchQueue.main.async { MainActor.assumeIsolated { tryPresent() } }
     }
 
-    private static func tryPresent() {
-        guard let waiting = pending, let window = hostWindow() else { return }
-        pending = nil
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        observers = []
-        show(waiting.notice, temporaries: waiting.temporaries, on: window)
+    static func tryPresent() {
+        guard !isShowing, !queue.isEmpty, let window = hostWindow() else { return }
+        isShowing = true
+        let start = queue.removeFirst()
+        if queue.isEmpty {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+        }
+        var ended = false
+        let round = round
+        start(window) {
+            guard !ended else { return }
+            ended = true
+            Task { @MainActor in
+                try? await Task.sleep(for: gap)
+                guard round == Self.round else { return }
+                isShowing = false
+                tryPresent()
+            }
+        }
     }
 
-    private static func show(_ notice: RenameRecoveryNotice, temporaries: [URL], on window: NSWindow) {
+    private static func show(_ notice: RenameRecoveryNotice, temporaries: [URL], on window: NSWindow, done: @escaping @MainActor () -> Void) {
         switch notice {
         case .toast(let text):
             var content = ToastContent(text, kind: .error)
             content.customDuration = toastDuration
             toastHost(in: window)?.show(content)
+            done()
         case .sheet(let title, let information):
             let alert = makeSheetAlert(title: title, information: information)
             shownSheet = alert.window
             alert.beginSheetModal(for: window) { response in
                 shownSheet = nil
-                guard ShrikeAlert.index(of: response, buttonCount: 2) == 1 else { return }
-                NSWorkspace.shared.activateFileViewerSelecting(temporaries)
+                if ShrikeAlert.index(of: response, buttonCount: 2) == 1 {
+                    NSWorkspace.shared.activateFileViewerSelecting(temporaries)
+                }
+                done()
             }
         }
     }
 
     /// The sheet while it is on screen (ended as `Not Now` at quit).
-    private static weak var shownSheet: NSWindow?
+    static weak var shownSheet: NSWindow?
 
     /// The sheet. Informational: it never blocks ⌘Q. An `NSAlert`
     /// window prevents app termination while it is modal by default, and a
@@ -346,6 +398,11 @@ enum RenameRecoveryPresenter {
             buttons: [.cancel(RenameRecoveryNotice.notNow),
                       ShrikeAlert.Button(RenameRecoveryNotice.showInFinder, role: .default)])
         alert.window.preventsApplicationTerminationWhenModal = false
+        alert.accessoryView = bodyLabel(information)
+        return alert
+    }
+
+    static func bodyLabel(_ information: String) -> NSTextField {
         let label = NSTextField(labelWithAttributedString: bodyText(information))
         label.isSelectable = true
         label.maximumNumberOfLines = 0
@@ -354,8 +411,7 @@ enum RenameRecoveryPresenter {
         label.setAccessibilityLabel(information)
         let size = label.sizeThatFits(NSSize(width: bodyWidth, height: .greatestFiniteMagnitude))
         label.frame = NSRect(x: 0, y: 0, width: bodyWidth, height: ceil(size.height))
-        alert.accessoryView = label
-        return alert
+        return label
     }
 
     static let bodyWidth: CGFloat = 400
@@ -391,8 +447,9 @@ enum RenameRecoveryPresenter {
         }
         #endif
         guard let sheet = shownSheet, let parent = sheet.sheetParent else { return }
-        // Buttons are added right to left: `Not Now` (left) is the second button.
-        parent.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+        // A code no button has: every sheet reads it as `Not Now`. With the
+        // code of a button, a sheet with other buttons would do something.
+        parent.endSheet(sheet, returnCode: .abort)
     }
 
     #if DEBUG

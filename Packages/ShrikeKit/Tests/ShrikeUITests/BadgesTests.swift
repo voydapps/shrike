@@ -33,8 +33,6 @@ final class BadgesTests: XCTestCase {
         XCTAssertEqual(Badges.stars(0), "")
         XCTAssertEqual(Badges.stars(3), "★★★")
         XCTAssertEqual(Badges.stars(9), "★★★★★")
-        XCTAssertEqual(ThumbnailItem.makeRatingString(rating: 2, flagged: false), "★★")
-        XCTAssertFalse(ThumbnailItem.makeRatingString(rating: 0, flagged: false).contains("☆"))
     }
 
     func testPillVoiceOverSuffixListsEveryMark() {

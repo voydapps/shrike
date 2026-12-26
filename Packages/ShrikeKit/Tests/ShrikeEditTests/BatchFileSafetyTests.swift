@@ -100,7 +100,6 @@ final class BatchFileSafetyTests: XCTestCase {
         let folder = srcs[0].deletingLastPathComponent()
         var plan = BatchPlan(items: groups(srcs), resize: ResizeOptions(mode: .longEdge, value: 100),
                              output: .folder(folder))
-        XCTAssertEqual(runner.originalsOverwritten(by: plan), 2)
         plan.overwritesOriginals = true
         let rows = await runner.preview(plan)
         XCTAssertTrue(rows.allSatisfy { $0.overwritesOriginal && !$0.nameClash })
@@ -119,7 +118,9 @@ final class BatchFileSafetyTests: XCTestCase {
         let srcs = try (0..<2).map { try image("P\($0).jpg") }
         let out = root.appendingPathComponent("out", isDirectory: true)
         let plan = BatchPlan(items: groups(srcs), resize: ResizeOptions(mode: .longEdge, value: 100), output: .folder(out))
-        XCTAssertEqual(runner.originalsOverwritten(by: plan), 0)
+        let rows = await runner.preview(plan)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertFalse(rows.contains { $0.overwritesOriginal })
     }
 
     /// Convert a.png -> jpg while a.jpg is another queued photo: a real clash, never an overwrite.

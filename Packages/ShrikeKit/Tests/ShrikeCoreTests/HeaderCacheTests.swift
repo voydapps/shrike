@@ -57,13 +57,6 @@ final class HeaderCacheTests: XCTestCase {
         let kept = await store.cachedHeaders(for: [newest: date])
         XCTAssertNotNil(kept[newest])
 
-        for i in 0..<(MetadataStore.maxRecentFolderRows + 10) {
-            try await store.addRecentFolder(tmp.url.appendingPathComponent("f\(i)", isDirectory: true))
-        }
-        let after = try await store.tableCountsForTesting()
-        XCTAssertEqual(after.recents, MetadataStore.maxRecentFolderRows)
-        let recent = try await store.recentFolders(limit: 1)
-        XCTAssertEqual(recent.first?.lastPathComponent, "f\(MetadataStore.maxRecentFolderRows + 9)")
     }
 
     /// A database written by the previous build (v1…v4) opens, keeps its

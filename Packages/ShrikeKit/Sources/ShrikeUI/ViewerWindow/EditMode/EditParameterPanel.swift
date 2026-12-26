@@ -213,7 +213,7 @@ final class EditParameterPanel: HUDSurfaceView {
     /// The empty card's height wish; the owner's limits cut it to the band.
     static let bandWish: CGFloat = 4000
 
-    // MARK: - Test seam
+    // MARK: - Read by the content view
 
     internal var _installed: NSView? { installed }
 }

@@ -183,6 +183,23 @@ public enum DisplayTextureFactory {
         CIContext.shrikeShared.clearCaches()
     }
 
+    /// The longest side, in pixels, a Metal texture may have on this Mac.
+    /// Asking for one pixel more does not fail: Metal ends the process.
+    /// (Metal feature set tables: 16384 from Apple 3 and Mac 2 on, else 8192.)
+    public static let maxTextureEdge: Int = {
+        guard let device else { return 16_384 }
+        return device.supportsFamily(.apple3) || device.supportsFamily(.mac2) ? 16_384 : 8_192
+    }()
+
+    /// The size of the texture made for a photo of `width` x `height`:
+    /// `cappedSize`, never above `limit`. Every upload gets its size here,
+    /// so no caller can ask for more than the GPU can hold.
+    static func textureSize(width: Int, height: Int, maxLongEdge: Int?,
+                            limit: Int = maxTextureEdge) -> (width: Int, height: Int) {
+        let wanted = maxLongEdge.map { $0 > 0 ? $0 : limit } ?? limit
+        return cappedSize(width: width, height: height, maxLongEdge: min(wanted, limit))
+    }
+
     /// Texture size for `width` x `height` capped at `maxLongEdge`
     /// (aspect kept, never upscaled, at least 1 px).
     public static func cappedSize(width: Int, height: Int, maxLongEdge: Int?) -> (width: Int, height: Int) {
@@ -217,6 +234,8 @@ public enum DisplayTextureFactory {
     /// Build a texture for `image`. With `commandQueue == nil` the upload
     /// uses the factory's background queue. When `waitUntilCompleted` is
     /// false the caller must draw on the same queue (ordering).
+    /// A photo larger than the GPU's limit is scaled down to it, also with
+    /// `maxLongEdge == nil`; `sourceWidth` / `sourceHeight` keep its real size.
     /// `maxLongEdge` caps the texture: the fast decode path can return up
     /// to 2x the display size, and a texture larger than the screen only
     /// costs memory. The downscale is a bilinear
@@ -242,7 +261,7 @@ public enum DisplayTextureFactory {
         let turns = orientation.rawValue >= 5   // EXIF 5-8 swap width and height
         let orientedWidth = turns ? image.height : image.width
         let orientedHeight = turns ? image.width : image.height
-        let size = cappedSize(width: orientedWidth, height: orientedHeight, maxLongEdge: maxLongEdge)
+        let size = textureSize(width: orientedWidth, height: orientedHeight, maxLongEdge: maxLongEdge)
         let (pixels, pixelOverflow) = size.width.multipliedReportingOverflow(by: size.height)
         let (textureBytes, byteOverflow) = pixels.multipliedReportingOverflow(by: encoding.isEightBit ? 4 : 8)
         guard !pixelOverflow, !byteOverflow, let reservation = resources.tryReserve(bytes: textureBytes,

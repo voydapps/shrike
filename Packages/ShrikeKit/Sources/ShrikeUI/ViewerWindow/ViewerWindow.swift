@@ -62,7 +62,11 @@ public final class ViewerWindow: NSWindow {
     /// Copy / Move to folder: slots, panel, conflicts, HUD.
     lazy var transfers: FileTransferCoordinator = makeTransferCoordinator()
     /// Trashes run one after another, in press order.
-    var trashChain: Task<Void, Never>?
+    var trashChain: Task<Void, Never>? { didSet { trashOrder = trashChain } }
+    /// What a photo on its way to the Trash waits for: all of it, but not the
+    /// Undo of a Copy or Move of other photos, which can take half a minute on
+    /// a slow share. Work on the same photo waits in the line (`OrientationWrites`).
+    var trashOrder: Task<Void, Never>?
     /// The latest Open in External Editor launch (tests wait on it).
     var externalEditorLaunch: Task<Void, Never>?
     /// The displayed file's GPS once read (Show in Maps).
@@ -101,6 +105,8 @@ public final class ViewerWindow: NSWindow {
     /// What a just-completed swipe left on screen, for the navigation to
     /// that index. Used once.
     var pendingSwipeHandOver: (index: Int, handOver: SwipeHandOver)?
+    /// When the pictures at the two sides of a swipe were read (true: the next photo).
+    var swipeNeighbourReadAt: [Bool: FileRead] = [:]
     /// Trims the decode cache a while after the viewer is hidden.
     var hiddenTrimTask: Task<Void, Never>?
     /// Hidden by Return-to-Browser and waiting to be shown again.
@@ -146,12 +152,36 @@ public final class ViewerWindow: NSWindow {
     var backupStateGeneration: UInt64 = 0
     /// Bumps each time the displayed file is redrawn in place (tests).
     var redrawCount: UInt64 = 0
+    /// Steps of → and ← whose work has not begun.
+    var stepsWaiting = 0
+    /// Names that were told as added and were not there when the folder was read.
+    var missed: Set<String> = []
+    /// Counts the folder reports; the last one looks after the picture.
+    var settleRun: UInt64 = 0
+    var isSettling = false
+    /// Reports that took a name away; a reading that began before one is old.
+    var leavings: UInt64 = 0
+    /// A picture read ahead before this moment can be an old one.
+    var reportedAt: ReadMoment?
+#if DEBUG
+    /// Test seam: the folder was read, and its photos are not in the list yet.
+    var afterScanForTesting: (() -> Void)?
+    var beforeScanForTesting: (() -> Void)?
+    /// The last moment before a reading changes the list.
+    var beforeInsertForTesting: (() -> Void)?
+    /// Folder reports and redraws that are not done yet.
+    var reportsInWorkForTesting = 0
+    /// How many readings run.
+    var scansForTesting = 0
+#endif
     /// Overrides the async header-size read in tests that exercise a redraw
     /// while metadata is still loading.
     var headerPixelSizeReaderForTesting: (@Sendable (URL) -> CGSize?)?
+#if DEBUG
     /// Runs inside a redraw after its decode and before the new pixels are applied
     /// (tests: lets a test close the window in that window of time).
     var redrawAfterDecodeForTesting: (@MainActor () async -> Void)?
+#endif
     /// The larger-texture fetch after the canvas grew.
     var textureRefetchTask: Task<Void, Never>?
     var textureRefetchCount = 0
@@ -357,7 +387,7 @@ public final class ViewerWindow: NSWindow {
         // Edit mode on a narrow canvas: the inspector steps aside.
         contentRoot.onEditModeActiveChanged = { [weak self] active in
             // In edit mode ⌘Z undoes edit steps: an open file-action Undo toast goes away.
-            if active { self?.undoTopMark.invalidate() }
+            if active { self?.undoTopMark.invalidate() } else { self?.letGoIfGone() }
             self?.editModeLayoutChanged(active: active)
         }
         // Another app changed the photo's file during the edit: the pre-edit image is not put
@@ -368,6 +398,7 @@ public final class ViewerWindow: NSWindow {
         }
         // A resize that bypasses `contentMinSize` (a programmatic
         // or Accessibility `setFrame`) must not leave edit mode under 648 pt.
+        NotificationCenter.default.addObserver(self, selector: #selector(photosSwapped(_:)), name: SwappedPhotos.notification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(editWindowDidResize(_:)),
             name: NSWindow.didResizeNotification, object: self)
@@ -391,7 +422,10 @@ public final class ViewerWindow: NSWindow {
             self?.toolbar?.validateVisibleItems()
         }
         bar.setEditExtraLine(contentRoot.editEntryReason)
-        navCoalescer.onIdle = { [weak self] in self?.refreshEditAvailability() }
+        navCoalescer.onIdle = { [weak self] in
+            self?.refreshEditAvailability()
+            self?.settleIfReadBeforeReport()
+        }
         toolbar = bar.toolbar
         bar.host = self
         toolbarHover = ToolbarHover.install(in: self)
@@ -495,9 +529,9 @@ public final class ViewerWindow: NSWindow {
                 return
             }
             if delta > 0 {
-                self.coalesceNav { [weak self] in await self?.advance() }
+                self.step(1)
             } else if delta < 0 {
-                self.coalesceNav { [weak self] in await self?.retreat() }
+                self.step(-1)
             }
         }
         // The pill reads `Prefs.viewerPositionOverlayAutoHides` live. Do not
@@ -599,9 +633,13 @@ public final class ViewerWindow: NSWindow {
     /// The running full-resolution decode, at most
     /// one per window. Cancelled on navigation.
     var fullResTask: Task<Void, Never>?
+    /// Which load `fullResTask` is: an older one that ends late leaves it alone.
+    var fullResGeneration: UInt64 = 0
     /// Oriented pixel sizes read from file headers, by URL, so "100 %" is
     /// known at once when a photo comes back.
     var headerPixelSizes: [URL: CGSize] = [:]
+    /// The content of the picture for which the title's size was read last.
+    var sizeReadOf: FileContentStamp?
     /// Bumps on every title update; a header read that a later update passed is dropped.
     var headerReadGeneration: UInt64 = 0
     /// Files turned for viewing only (types that can't be written): the
@@ -707,11 +745,13 @@ public final class ViewerWindow: NSWindow {
         }
     }
 
+#if DEBUG
     /// Test seam: waits until the decode queue and shared image caches have
     /// completed their close-time release work.
     func waitForResourceTeardownForTesting() async {
         await closeResourceTeardownTask?.value
     }
+#endif
 
     /// While our custom full-screen animation runs, the frame must be free
     /// to cover the menu bar (the exit starts from the screen frame).
@@ -720,10 +760,12 @@ public final class ViewerWindow: NSWindow {
         return super.constrainFrameRect(frameRect, to: screen)
     }
 
+#if DEBUG
     /// Test seam: the Metal view the viewer paints into.
     internal var imageViewForTesting: MetalImageView { contentRoot.imageView }
     /// Test seam: the content root (mode flips, filmstrip).
     internal var contentRootForTesting: ViewerContentView { contentRoot }
+#endif
     /// The canvas view that takes the keys (Compare hands them back here).
     var canvasResponder: NSView { contentRoot }
 
@@ -784,6 +826,16 @@ public final class ViewerWindow: NSWindow {
     public func navigate(to index: Int) async {
         cancelFullResolution()
         await navigateWithFeedback(.jump(index))
+    }
+
+    /// → or ←. The cursor moves when the work begins, a moment later: until
+    /// then the step counts, so that ← right after → is no end of the folder.
+    private func step(_ direction: Int) {
+        stepsWaiting += direction
+        coalesceNav { [weak self] in
+            self?.stepsWaiting -= direction
+            if direction > 0 { await self?.advance() } else { await self?.retreat() }
+        }
     }
 
     func advance() async {
@@ -1036,6 +1088,7 @@ public final class ViewerWindow: NSWindow {
                 "embeddedPreviewStart",
                 "idx=\(thumbTargetIndex) gen=\(generation)"
             )
+            let reading = await RealFile.read(targetURL)
             let preview = try? await thumbSource.loadEmbeddedPreview()
             guard let preview else {
                 ShrikeSignposts.thumbnail.event(
@@ -1054,7 +1107,7 @@ public final class ViewerWindow: NSWindow {
             if self.feedbackState.shouldPaintThumb(generation: generation) {
                 self.contentRoot.setPlaceholderImage(
                     preview,
-                    sourceID: thumbSource.id
+                    sourceID: thumbSource.id, readAt: reading
                 )
                 self.markDisplayed(thumbTargetIndex)
                 self.feedbackState.didPaintThumb(generation: generation)
@@ -1114,8 +1167,10 @@ public final class ViewerWindow: NSWindow {
                 "bridgeFetchStart",
                 "idx=\(thumbTargetIndex) gen=\(generation)"
             )
+            let reading = await RealFile.read(targetURL)
+            // A fresh source: the thumbnail is for the file as it is now.
             let thumb = await Self.timeBoundedThumbnail(
-                source: thumbSource,
+                source: targetURL.map { FileImageSource(url: URL(fileURLWithPath: $0.path)) } ?? thumbSource,
                 cache: thumbnailCache,
                 maxPixelSize: Self.thumbBridgeMaxPixelSize
             )
@@ -1130,7 +1185,7 @@ public final class ViewerWindow: NSWindow {
             if self.feedbackState.shouldPaintThumb(generation: generation) {
                 self.contentRoot.setPlaceholderImage(
                     thumb,
-                    sourceID: thumbSource.id
+                    sourceID: thumbSource.id, readAt: reading
                 )
                 self.markDisplayed(thumbTargetIndex)
                 self.feedbackState.didPaintThumb(generation: generation)
@@ -1180,7 +1235,8 @@ public final class ViewerWindow: NSWindow {
                 contentRoot.completeHairlineIndicator()
                 await applyNavigated(
                     image: image, index: idx,
-                    prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy
+                    prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
+                    readAt: entry.readAt
                 )
             }
         } catch is CancellationError {
@@ -1249,8 +1305,10 @@ public final class ViewerWindow: NSWindow {
         Int((windowLongEdgePixels / 4).rounded(.up))
     }
 
+#if DEBUG
     /// Test seam.
     internal var navigationForTesting: NavigationController { navigation }
+#endif
 
     private func scheduleHairlinePredictiveSkip(
         for index: Int,
@@ -1340,23 +1398,15 @@ public final class ViewerWindow: NSWindow {
         }
     }
 
-    private func decodeResult(
-        for kind: NavKind
-    ) async throws -> (image: CGImage, index: Int) {
-        switch kind {
-        case .jump(let i): return try await navigation.jump(to: i)
-        case .advance:     return try await navigation.advance()
-        case .retreat:     return try await navigation.retreat()
-        }
-    }
-
     /// Fallback decode with no feedback layering (used when the target
     /// index is out of range so we can't set up a meaningful overlay).
     private func performNavigationOnly(_ kind: NavKind) async {
         do {
-            let (image, idx) = try await decodeResult(for: kind)
+            let index = if case .jump(let i) = kind { i } else { intent.currentIndex }
+            let entry = try await navigation.jumpEntry(to: index)
             if Task.isCancelled { return }
-            await applyNavigated(image: image, index: idx)
+            await applyNavigated(image: entry.image, index: index, prepared: entry.prepared as? DisplayTexture,
+                                 resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy, readAt: entry.readAt)
         } catch is CancellationError {
             // Superseded by a newer nav — successor will paint.
             return
@@ -1420,13 +1470,13 @@ public final class ViewerWindow: NSWindow {
     /// drag-out source URL).
     private func applyNavigated(
         image: CGImage, index: Int, prepared: DisplayTexture? = nil,
-        resourceLease: ImageResourceLease? = nil, imageIsLazy: Bool = false
+        resourceLease: ImageResourceLease? = nil, imageIsLazy: Bool = false, readAt: FileRead
     ) async {
         let total = await navigation.count()
         contentRoot.setImage(
             image, index: index, total: total,
             sourceID: intent.sourceAt(index)?.id,
-            prepared: prepared, resourceLease: resourceLease, imageIsLazy: imageIsLazy
+            prepared: prepared, resourceLease: resourceLease, imageIsLazy: imageIsLazy, readAt: readAt
         )
         markDisplayed(index)
         await updateFilmstrip(centeredOn: index)
@@ -1507,6 +1557,11 @@ public final class ViewerWindow: NSWindow {
         // texture reaches the screen).
         ShrikeSignposts.navigation.event("keyDown", "code=\(event.keyCode)")
 
+        // A focused slider moves with the arrows. AppKit leaves them to the window's own key
+        // handling, which is this one.
+        if let slider = firstResponder as? NSSlider, (123...126).contains(event.keyCode), !event.modifierFlags.contains(.command) {
+            return slider.interpretKeyEvents([event])
+        }
         let snapshot = KeyEventSnapshot.from(event, isKeyUp: false)
         if handleKeySnapshot(snapshot) { return }
         super.keyDown(with: event)
@@ -1694,10 +1749,10 @@ public final class ViewerWindow: NSWindow {
         switch action {
         case .nextImage:
             if handleEdgeOfFolder(.next) { return }
-            coalesceNav { [weak self] in await self?.advance() }
+            step(1)
         case .prevImage:
             if handleEdgeOfFolder(.previous) { return }
-            coalesceNav { [weak self] in await self?.retreat() }
+            step(-1)
         case .firstImage:
             coalesceNav { [weak self] in await self?.navigate(to: 0) }
         case .lastImage:
@@ -2008,7 +2063,8 @@ public final class ViewerWindow: NSWindow {
         let view = contentRoot.imageView
         guard view.rotationDegrees != 0 || view.isFlippedHorizontally || view.isFlippedVertically else { return }
         flushPendingOrientation()
-        await orientationWriteChain?.value
+        // This photo's only: a turn of another one may wait for a long Move.
+        if let url = displayedItem?.group.primary { await OrientationWrites.writes(to: url, by: self) }
         guard !didTearDown else { return }
         await redrawDisplayedKeepingViewNow()
         view.resetOrientation()
@@ -2029,8 +2085,10 @@ public final class ViewerWindow: NSWindow {
         return true
     }
 
+#if DEBUG
     /// Waits for a pending edit-mode entry (tests).
     func waitForEditLoad() async { await editLoadTask?.value }
+#endif
 
     private func handleEditExitOutcome(_ outcome: EditExitOutcome) {
         switch outcome {
@@ -2137,12 +2195,14 @@ public final class ViewerWindow: NSWindow {
         }
     }
 
+#if DEBUG
     /// Awaits scheduled post-navigation edit entry and its source load.
     /// Tests must observe the final mode, rather than the first decode paint.
     func waitForEditReentryForTesting() async {
         await editReentryTask?.value
         await editLoadTask?.value
     }
+#endif
 
     func coalesceNav(_ body: @escaping @MainActor @Sendable () async -> Void) {
         navCoalescer.run(body)
@@ -2191,73 +2251,6 @@ public final class ViewerWindow: NSWindow {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
         }
-    }
-
-    // MARK: - Responder-chain selectors (menu / first-responder targets)
-    //
-    // MainMenu.swift wires the Image and Edit submenus to these selectors
-    // via untyped `Selector(("…"))` strings. The menu item is enabled
-    // when a viewer window is key (per `validateUserInterfaceItem` below)
-    // and disabled when focus is on, e.g., the Preferences window.
-    //
-    // Each selector routes through the same `dispatch(_:)` path that
-    // keyboard shortcuts use so behaviour stays in one place.
-    //
-    // Note on `@objc dynamic`: we deliberately avoid declaring these with
-    // `@objc dynamic` overrides on NSWindow-typed signatures because the
-    // menu items use `Selector(("name:"))` strings (not `#selector`).
-    // The Objective-C runtime resolves them by name at send time.
-
-    @objc public func enterEditMode(_ sender: Any?) {
-        dispatch(.enterEditMode)
-    }
-
-    @objc public func exitEditMode(_ sender: Any?) {
-        dispatch(.exitEditMode)
-    }
-
-    @objc public func imageRotateLosslessCW(_ sender: Any?) {
-        dispatch(.rotateLossless(quarters: 1))
-    }
-
-    @objc public func imageRotateLosslessCCW(_ sender: Any?) {
-        dispatch(.rotateLossless(quarters: -1))
-    }
-
-    @objc public func imageRotateLossless180(_ sender: Any?) {
-        dispatch(.rotateLossless(quarters: 2))
-    }
-
-    @objc public func editSelectCrop(_ sender: Any?) {
-        dispatch(.selectEditTool(.crop))
-    }
-
-    @objc public func editSelectRotate(_ sender: Any?) {
-        dispatch(.selectEditTool(.rotate))
-    }
-
-    @objc public func editSelectResize(_ sender: Any?) {
-        dispatch(.selectEditTool(.resize))
-    }
-
-    @objc public func editSelectColor(_ sender: Any?) {
-        dispatch(.selectEditTool(.color))
-    }
-
-    @objc public func editSave(_ sender: Any?) {
-        dispatch(.saveEditedFile)
-    }
-
-    @objc public func editSaveAs(_ sender: Any?) {
-        dispatch(.saveEditedFileAs)
-    }
-
-    @objc public func editUndo(_ sender: Any?) {
-        dispatch(.undoEdit)
-    }
-
-    @objc public func editRedo(_ sender: Any?) {
-        dispatch(.redoEdit)
     }
 
     // MARK: - Chord handling

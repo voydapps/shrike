@@ -210,10 +210,15 @@ final class ComparePaneView: NSView {
     @objc private func previousClicked() { onPrevious?() }
     @objc private func nextClicked() { onNext?() }
 
+#if DEBUG
     var footerAlphaForTesting: CGFloat { footerLabel.alphaValue }
+#endif
     #if DEBUG
     var paneControlsForTesting: [NSButton] { [previous, keep, next] }
     #endif
+
+    /// The words for a photo that can't be read are in the pane.
+    var isShowingError: Bool { !errorLabel.isHidden }
 
     func showError(_ text: String?) {
         errorLabel.stringValue = text ?? ""

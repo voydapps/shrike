@@ -18,11 +18,17 @@ extension ImageResourceBudget {
 }
 
 extension DecodedImage {
+    func read(at begun: FileRead) -> DecodedImage {
+        var copy = self
+        copy.readAt = begun
+        return copy
+    }
+
     func retaining(in resources: ImageResourceBudget, owner: ImageResourceOwner,
                    category: ImageResourceCategory) -> DecodedImage {
         DecodedImage(sourceID: sourceID, image: image, prepared: prepared, requestedLongEdge: requestedLongEdge,
                      imageIsLazy: imageIsLazy,
-                     resourceLease: resources.retain(image: image, owner: owner, category: category, isLazy: imageIsLazy))
+                     resourceLease: resources.retain(image: image, owner: owner, category: category, isLazy: imageIsLazy)).read(at: readAt)
     }
 }
 

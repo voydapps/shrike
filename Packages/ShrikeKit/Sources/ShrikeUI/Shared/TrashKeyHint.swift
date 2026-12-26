@@ -18,8 +18,10 @@ public enum TrashKeyHint {
     /// Shown at most once per app run.
     public private(set) static var wasShown = false
 
+#if DEBUG
     /// Test seam: forget that the hint was shown.
     static func resetForTesting() { wasShown = false }
+#endif
 
     /// True for a plain ⌫ / ⌦ in the Mac preset (no ⌘ ⌥ ⌃; ⇧ and fn do not count).
     public static func isPlainDelete(_ snapshot: KeyEventSnapshot, preset: ShortcutPreset) -> Bool {

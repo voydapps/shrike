@@ -25,7 +25,7 @@ import Foundation
 import UniformTypeIdentifiers
 import ShrikeCore
 
-public enum SortKey: String, Sendable, CaseIterable, Codable {
+public enum SortKey: String, Sendable, CaseIterable {
     case name, dateCaptured, dateModified, size, rating, kind, dimensions
 
     /// Keys whose values need a file read (header or database).
@@ -40,7 +40,7 @@ public enum SortKey: String, Sendable, CaseIterable, Codable {
 /// A sortable value. `<` is the ascending order: text by
 /// `localizedStandardCompare` (Finder order: "IMG_2" < "IMG_10"), numbers
 /// and dates numerically, and `.missing` after everything else.
-public enum SortValue: Sendable, Hashable, Comparable {
+public enum SortValue: Sendable, Equatable, Comparable {
     case text(String)
     case date(Date)
     case number(Int64)
@@ -104,8 +104,9 @@ public actor SortKeyReader {
         }
     }
 
+    #if DEBUG
     /// Sorts `groups` by `values` (keyed by primary URL). Missing values go
-    /// last in both directions; ties break by name, ascending.
+    /// last in both directions; ties break by name, ascending. Only for tests: the Browser sorts its own items.
     public nonisolated static func sorted(_ groups: [ImageGroup], by values: [URL: SortValue],
                                           ascending: Bool) -> [ImageGroup] {
         let keyed = groups.map { ($0, values[$0.primary] ?? .missing, $0.primary.lastPathComponent) }
@@ -118,6 +119,7 @@ public actor SortKeyReader {
             return a.2.localizedStandardCompare(b.2) == .orderedAscending
         }.map(\.0)
     }
+    #endif
 
     // MARK: - Reading
 

@@ -17,15 +17,19 @@
 //  own root.
 //
 //  `FileManager.copyItem` clones on APFS, so a backup is near-instant and
-//  takes no extra space until one side changes; every copy is verified
-//  (size + SHA-256 of the first and last MiB) before `backup` returns.
+//  takes no extra space until one side changes; every copy is compared
+//  with the file, every byte, before `backup` returns.
 //
 //  History ("chain") is per file. The oldest record of a file is its
 //  *original* — the bytes before Shrike first changed it. Retention
 //  (`shrike.backups.retentionDays`) never deletes the original while the
 //  file still exists; the 10 GB cap (`shrike.backups.maxBytes`) reaps the
 //  oldest non-original records first and never touches a record younger
-//  than 24 h.
+//  than 24 h. A photo opened through a symbolic link has one history, the
+//  real photo's: every lookup by URL and every backup follows the link.
+//  A chain that holds the only copy of a photo that Shrike
+//  removed and could not put back (`heldFor`) is never reaped;
+//  only the user's "Delete All Backups…" removes it.
 //
 
 import CryptoKit
@@ -48,7 +52,48 @@ public enum BackupReason: String, Codable, Sendable, CaseIterable {
     case replace
 }
 
-public struct BackupRecord: Codable, Sendable, Hashable, Identifiable {
+/// Why a chain is held (`BackupRecord.heldFor`), and what is needed to put the photo back.
+public struct BackupHold: Codable, Sendable, Equatable {
+    /// The real path the file had.
+    public let path: String
+    /// The same for the files of one photo that went in one Replace or one Undo. Two photos that had the same
+    /// name one after the other have different ones.
+    public let photo: UUID
+    /// Its stars and flag then; nil when they are not known.
+    public let rating: Int?
+    public let flagged: Bool?
+    /// Held because it was not at its new place after a move between two network disks.
+    var moved: BackupSafety?
+
+    init(path: String, photo: UUID, stars: FileRecord?) {
+        self.path = path
+        self.photo = photo
+        rating = stars?.rating
+        flagged = stars?.flagged
+    }
+
+    var stars: FileRecord? { rating.map { FileRecord(rating: $0, flagged: flagged ?? false) } }
+}
+
+/// Marks a safety copy: of a file that was deleted on one network disk because it had been moved to another. It is
+/// needed only until it is sure that the photo is at its new place (`FileOps.settleSafetyCopies`). It is no history
+/// of a photo: neither the retention time nor the size limit applies to it, and it takes no room from backups. The
+/// place where the photo should be is `BackupRecord.detachedFrom`, which follows the photo.
+public struct BackupSafety: Codable, Sendable, Equatable {
+    /// The same for all files of one photo.
+    let photo: UUID
+    /// Where the file was, and where it was going: a crash can come before the store hears that it arrived.
+    let source: String
+    let goal: String
+    /// The move is over. From now on it proves that the photo is there when Shrike finds it to take it elsewhere.
+    var hasLanded = false
+    /// The user was asked and does not want it.
+    var isReleased = false
+}
+
+/// A class only to keep the app small: copying fifteen fields in line at every step is a lot of code. Every field
+/// is a constant, so it still behaves as a value. The file on disk is the same.
+public final class BackupRecord: Codable, Sendable, Hashable, Identifiable {
     public let id: UUID
     /// Canonical path of the file that was backed up (see `CanonicalPath`).
     public let originalPath: String
@@ -81,6 +126,24 @@ public struct BackupRecord: Codable, Sendable, Hashable, Identifiable {
     /// Used only when the size matches and the date does not (a sync tool, a FAT volume, another
     /// app touched the file): same hash = same file. `nil` for records without one.
     public let writtenChecksum: String?
+    /// Set while this chain holds the only copy of a photo that Shrike removed and has not put back
+    /// (a Replace that failed half way, a crash): the real path the photo had, and more. Neither retention nor the
+    /// size cap deletes anything of such a chain, not even its newest record, which is the photo itself.
+    /// An ordinary move back to a real path clears it. Every record of the chain carries it. `nil` for all
+    /// other records. (Shrike 0.2.36 and older ignore it: there the chain is on the retention clock.)
+    public let heldFor: BackupHold?
+    /// Set for a safety copy of a move between two network disks. (Shrike 0.2.36 and older ignore it: there the
+    /// copy is on the retention clock.)
+    public let safety: BackupSafety?
+
+    public static func == (a: BackupRecord, b: BackupRecord) -> Bool {
+        a === b || (a.id == b.id && a.originalPath == b.originalPath && a.backupPath == b.backupPath && a.createdAt == b.createdAt
+            && a.reason == b.reason && a.byteSize == b.byteSize && a.checksum == b.checksum && a.sequence == b.sequence
+            && a.writtenSize == b.writtenSize && a.writtenModified == b.writtenModified && a.detachedAt == b.detachedAt
+            && a.detachedFrom == b.detachedFrom && a.writtenChecksum == b.writtenChecksum && a.heldFor == b.heldFor
+            && a.safety == b.safety)
+    }
+    public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     public var originalURL: URL { URL(fileURLWithPath: originalPath) }
     public var backupURL: URL { URL(fileURLWithPath: backupPath) }
@@ -88,7 +151,10 @@ public struct BackupRecord: Codable, Sendable, Hashable, Identifiable {
     public init(id: UUID, originalPath: String, backupPath: String, createdAt: Date,
                 reason: BackupReason, byteSize: Int64? = nil, checksum: String? = nil,
                 sequence: Int? = nil, writtenSize: Int64? = nil, writtenModified: Int64? = nil,
-                detachedAt: Date? = nil, writtenChecksum: String? = nil, detachedFrom: String? = nil) {
+                detachedAt: Date? = nil, writtenChecksum: String? = nil, detachedFrom: String? = nil,
+                heldFor: BackupHold? = nil, safety: BackupSafety? = nil) {
+        self.safety = safety
+        self.heldFor = heldFor
         self.detachedFrom = detachedFrom
         self.writtenChecksum = writtenChecksum
         self.detachedAt = detachedAt
@@ -109,7 +175,15 @@ public struct BackupRecord: Codable, Sendable, Hashable, Identifiable {
                      backupPath: backupPath ?? self.backupPath, createdAt: createdAt,
                      reason: reason, byteSize: byteSize, checksum: checksum,
                      sequence: sequence, writtenSize: writtenSize, writtenModified: writtenModified,
-                     detachedAt: detachedAt, writtenChecksum: writtenChecksum, detachedFrom: detachedFrom)
+                     detachedAt: detachedAt, writtenChecksum: writtenChecksum, detachedFrom: detachedFrom,
+                     heldFor: heldFor, safety: safety)
+    }
+
+    /// The safety copy with another mark, for a photo that should be at `place` since `clock`.
+    func with(safety: BackupSafety, place: String?, clock: Date?) -> BackupRecord {
+        BackupRecord(id: id, originalPath: originalPath, backupPath: backupPath, createdAt: createdAt,
+                     reason: reason, byteSize: byteSize, checksum: checksum, sequence: sequence,
+                     detachedAt: clock ?? detachedAt, detachedFrom: place, safety: safety)
     }
 
     /// The same record with another real path to guard (a put-aside chain follows its photo).
@@ -117,23 +191,48 @@ public struct BackupRecord: Codable, Sendable, Hashable, Identifiable {
         BackupRecord(id: id, originalPath: originalPath, backupPath: backupPath, createdAt: createdAt,
                      reason: reason, byteSize: byteSize, checksum: checksum, sequence: sequence,
                      writtenSize: writtenSize, writtenModified: writtenModified,
-                     detachedAt: detachedAt, writtenChecksum: writtenChecksum, detachedFrom: path)
+                     detachedAt: detachedAt, writtenChecksum: writtenChecksum, detachedFrom: path,
+                     heldFor: heldFor, safety: safety)
+    }
+
+    /// The same record with the hold set or cleared (see `heldFor`). `clock`: the moment the
+    /// retention clock starts when the hold ends.
+    /// A safety copy that is held is no longer waiting for its photo; when the user does not want it, it is one
+    /// again, for a last day.
+    func held(for hold: BackupHold?, clock: Date?) -> BackupRecord {
+        if hold == nil, var moved = heldFor?.moved {
+            moved.isReleased = true
+            return with(safety: moved, place: nil, clock: clock)
+        }
+        var hold = hold
+        if let safety { hold?.moved = safety }
+        return heldRecord(for: hold, clock: clock)
+    }
+
+    private func heldRecord(for hold: BackupHold?, clock: Date?) -> BackupRecord {
+        BackupRecord(id: id, originalPath: originalPath, backupPath: backupPath, createdAt: createdAt,
+                     reason: reason, byteSize: byteSize, checksum: checksum, sequence: sequence,
+                     writtenSize: writtenSize, writtenModified: writtenModified,
+                     detachedAt: clock ?? detachedAt, writtenChecksum: writtenChecksum, detachedFrom: safety == nil ? detachedFrom : nil,
+                     heldFor: hold)
     }
 
     /// The record after its chain moved to `path`. `detached` is set EXPLICITLY: an ordinary move
-    /// (rename, Undo of a Replace) passes nil and so clears any put-aside mark.
-    func moved(to path: String, detached: (at: Date, from: String?)?) -> BackupRecord {
+    /// (rename, Undo of a Replace) passes nil and so clears any put-aside mark and any hold.
+    func moved(to path: String, detached: (at: Date, from: String?)?, holdFor held: BackupHold?) -> BackupRecord {
         BackupRecord(id: id, originalPath: path, backupPath: backupPath, createdAt: createdAt,
                      reason: reason, byteSize: byteSize, checksum: checksum, sequence: sequence,
                      writtenSize: writtenSize, writtenModified: writtenModified,
-                     detachedAt: detached?.at, writtenChecksum: writtenChecksum, detachedFrom: detached?.from)
+                     detachedAt: detached?.at, writtenChecksum: writtenChecksum, detachedFrom: detached?.from,
+                     heldFor: detached == nil ? nil : held ?? heldFor, safety: detached == nil ? nil : safety)
     }
 
     func with(written stamp: (size: Int64, modified: Int64, checksum: String?)) -> BackupRecord {
         BackupRecord(id: id, originalPath: originalPath, backupPath: backupPath, createdAt: createdAt,
                      reason: reason, byteSize: byteSize, checksum: checksum, sequence: sequence,
                      writtenSize: stamp.size, writtenModified: stamp.modified, detachedAt: detachedAt,
-                     writtenChecksum: stamp.checksum, detachedFrom: detachedFrom)
+                     writtenChecksum: stamp.checksum, detachedFrom: detachedFrom,
+                     heldFor: heldFor, safety: safety)
     }
 
     /// Chain order: oldest first; same date → lower sequence first.
@@ -160,6 +259,45 @@ public struct BackupAvailability: Sendable {
     public let originalRecord: BackupRecord?
 }
 
+/// A FILE whose only copy is in the backups, held until it is put back (`BackupStore.heldPhotos()`). The
+/// files of one photo have the same `photo`: put them back in one call.
+public struct HeldPhoto: Sendable, Equatable, Identifiable {
+    public enum State: Sendable, Hashable {
+        /// The photo's name is free: it can go back.
+        case missing
+        /// Another file has the name. The photo can go back under a " 2" name. (It can also be the new
+        /// photo of a Replace that worked just before a crash.)
+        case nameTaken
+        /// The folder, or its disk, is not there now.
+        case folderUnavailable
+    }
+    public let id: UUID
+    /// The same for the RAW, the JPEG and the sidecar of one photo. Group by this first and never by name
+    /// alone: two photos that had one name after the other can both be held.
+    public let photo: UUID
+    /// Where the photo was.
+    public let url: URL
+    public let heldSince: Date
+    public let byteSize: Int64?
+    public let state: State
+    /// For `.folderUnavailable`: the name of the disk when it is the disk that is not connected.
+    public let missingDisk: String?
+    /// Nothing was replaced here: Shrike moved the photo to `folder` on another network disk, and it is not there. (Or
+    /// it could not look for a month, because the disk is not connected; then `state` is `.folderUnavailable`.)
+    public var wasMoved = false
+
+    public var name: String { url.lastPathComponent }
+    public var folder: URL { url.deletingLastPathComponent() }
+
+    /// Of the names of one photo's files, those where a file means "there is a new photo": the photo files.
+    /// Another app can write a new sidecar, and that is no new photo. A held sidecar on its own has only
+    /// its own name.
+    package static func photoNames(_ urls: [URL]) -> [URL] {
+        let photos = urls.filter(ImageFormat.isSupported)
+        return photos.isEmpty ? urls : photos
+    }
+}
+
 /// What one `reap` pass did.
 public struct ReapReport: Sendable, Equatable {
     /// Backup folders deleted.
@@ -175,10 +313,14 @@ public struct ReapReport: Sendable, Equatable {
 
 /// How full the backup store is. Cheap: it reads the in-memory index.
 public struct BackupUsage: Sendable, Equatable {
+    /// Everything, also `safetyCopyBytes`: this is what "Delete All Backups" frees.
     public let usedBytes: Int64
     /// The size cap in bytes; 0 = no cap.
     public let capBytes: Int64
-    public var isOverCap: Bool { capBytes > 0 && usedBytes > capBytes }
+    /// Safety copies of moves between two network disks. They go by themselves after about a day and do not count
+    /// against the cap, so `usedBytes` can be larger than the cap without `isOverCap`.
+    public var safetyCopyBytes: Int64 = 0
+    public var isOverCap: Bool { capBytes > 0 && usedBytes - safetyCopyBytes > capBytes }
 }
 
 public enum BackupError: Error, Sendable, Equatable {
@@ -211,6 +353,12 @@ public actor BackupStore {
     static let verifyWindow = 1 << 20
     /// Records younger than this survive the size cap.
     static let capGrace: TimeInterval = 86_400
+    /// How long a safety copy waits before somebody looks whether its photo is at its place.
+    package static let safetyTime: TimeInterval = 86_400
+    /// How long it waits for a disk that is not connected before the user is asked.
+    static let safetyPatience: TimeInterval = 30 * 86_400
+    /// The folder of a safety copy, so that one without a record (a crash) is known for what it is.
+    static let safetySuffix = "moving"
 
     /// Extended attributes that describe the *file*, not its bytes. They
     /// are carried over when a restore swaps in older bytes, so the
@@ -228,6 +376,8 @@ public actor BackupStore {
     private let retentionDays: @Sendable () -> Int
     private let maxBytes: @Sendable () -> Int64
     private let copier: Copier
+    /// `copier` is the system's own copy, so a long one can be made with progress instead (`FileContent.copy`).
+    private let copiesWithProgress: Bool
 
     private var reapedThisSession = false
     /// Records by chain key (`CanonicalPath`), oldest first. Loaded lazily.
@@ -250,7 +400,7 @@ public actor BackupStore {
     ) {
         self.init(root: root, retentionDays: retentionDays, maxBytes: maxBytes,
                   now: now,
-                  copier: { try FileManager.default.copyItem(at: $0, to: $1) })
+                  copier: { try FileManager.default.copyItem(at: $0, to: $1) }, copiesWithProgress: true)
     }
 
     /// Test seam: `copier` replaces the file copy (to simulate a bad copy).
@@ -259,8 +409,10 @@ public actor BackupStore {
         retentionDays: @escaping @Sendable () -> Int,
         maxBytes: @escaping @Sendable () -> Int64,
         now: @escaping @Sendable () -> Date,
-        copier: @escaping Copier
+        copier: @escaping Copier,
+        copiesWithProgress: Bool = false
     ) {
+        self.copiesWithProgress = copiesWithProgress
         self.root = root
         self.retentionDays = retentionDays
         self.maxBytes = maxBytes
@@ -274,17 +426,292 @@ public actor BackupStore {
     /// is missing or the copy / record can't be written or verified — the
     /// caller must then NOT go on to overwrite the original.
     @discardableResult
-    public func backup(_ url: URL, reason: BackupReason) throws -> BackupRecord {
-        prepare()
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { throw BackupError.sourceMissing }
-
-        // First backup of a session also reaps (retention + cap). The UI
-        // runs `reap` on its own schedule too; this is the safety net.
-        if !reapedThisSession {
-            reapedThisSession = true
-            _ = reap()
+    public func backup(_ link: URL, reason: BackupReason) throws -> BackupRecord {
+        let url = SymbolicLink.realFile(of: link)     // a copy of a link would be no backup at all
+        guard FileManager.default.fileExists(atPath: url.path) else { throw BackupError.sourceMissing }
+        cleanUpOnce()
+        guard let record = try adopt(try makeCopy(of: url), reason: reason) else {
+            throw BackupError.copyFailed(underlying: "the file changed while it was copied")
         }
+        return record
+    }
+
+    /// The same with a copy that was made before the caller had its turn. When the file has changed since, or
+    /// there is no such copy, the backup is made now.
+    @discardableResult
+    package func backup(_ link: URL, using ready: PreparedBackup?, reason: BackupReason) throws -> BackupRecord {
+        if let ready {
+            if ready.source.path != SymbolicLink.realFile(of: link).path { discard(ready) }
+            else if let record = try adopt(ready, reason: reason) { return record }
+        }
+        return try backup(link, reason: reason)
+    }
+
+    /// A complete, compared copy of a file that has no record yet, so it is no backup yet.
+    /// A class, like `BackupRecord`: every field is a constant.
+    package final class PreparedBackup: Sendable {
+        let source: URL
+        let stamp: FileStamp
+        package let copy: URL
+        let id: UUID
+        let size: Int64
+        let checksum: String
+        init(source: URL, stamp: FileStamp, copy: URL, id: UUID, size: Int64, checksum: String) {
+            self.source = source; self.stamp = stamp; self.copy = copy; self.id = id; self.size = size; self.checksum = checksum
+        }
+    }
+
+    /// The long part of a backup, copying and comparing, away from the store and before `FileWorkGate`: a
+    /// big photo holds up neither the grid nor other windows. `backup(_:using:reason:)` checks again that the file
+    /// is still the same; a copy that is not used goes with `discard`.
+    ///
+    /// `goOn` hears how many of twice the file's bytes are done (copied, then compared); false ends it with a
+    /// `CancellationError`.
+    package nonisolated func prepareBackup(_ link: URL, isSafetyCopy: Bool = false, goOn: (@Sendable (Int64) -> Bool)? = nil) async throws -> PreparedBackup {
+        let url = SymbolicLink.realFile(of: link)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw BackupError.sourceMissing }
+        // Reads the store's folder first: a copy without a record is a leftover to it. A safety copy for a Move
+        // starts no clean-up of older backups.
+        if isSafetyCopy { await prepare() } else { await cleanUpOnce() }
+        return try makeCopy(of: url, isSafetyCopy: isSafetyCopy, goOn: goOn)
+    }
+
+    package nonisolated func discard(_ ready: PreparedBackup) { Self.removeFolder(of: ready.copy) }
+
+    private static func removeFolder(of copy: URL) {
+        let folder = copy.deletingLastPathComponent()
+        FileOps.unlock(own: copy)
+        try? FileManager.default.removeItem(at: folder)
+        removeIfEmpty(folder.deletingLastPathComponent())
+    }
+
+    /// The first backup of a session, and nothing else, reaps (retention + cap).
+    private func cleanUpOnce() {
+        prepare()
+        guard !reapedThisSession else { return }
+        reapedThisSession = true
+        _ = reap()
+    }
+
+    /// Copies `url` into a folder of its own and compares every byte. Whoever asks for a backup overwrites
+    /// or deletes the photo next and trusts this copy alone, so it is worth reading both files once more.
+    /// (A Move to another disk does not do this, see `FileOps.checkComplete`.)
+    private nonisolated func makeCopy(of url: URL, isSafetyCopy: Bool = false, goOn: ((Int64) -> Bool)? = nil) throws -> PreparedBackup {
+        var stopped = false
+        let half = FileOps.fileSize(url)
+        func heard(_ done: Int64) -> Bool {
+            if !stopped, let goOn, !goOn(done) { stopped = true }
+            return !stopped
+        }
+        let fm = FileManager.default
+        guard let stamp = FileStamp(of: url) else { throw BackupError.sourceMissing }
+        let id = UUID()
+        let dir = root
+            .appendingPathComponent(Self.dayFolderName(for: now()), isDirectory: true)
+            .appendingPathComponent(id.uuidString + (isSafetyCopy ? "." + Self.safetySuffix : ""), isDirectory: true)
+        let copyURL = dir.appendingPathComponent(url.lastPathComponent)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if goOn != nil, copiesWithProgress { try FileContent.copy(url, copyURL, goOn: heard) } else { try copier(url, copyURL) }
+            FileOps.unlock(own: copyURL)     // or it could never be cleaned up
+        } catch {
+            Self.removeFolder(of: copyURL)
+            if stopped { throw CancellationError() }
+            if Self.isOutOfSpace(error) {
+                throw BackupError.insufficientSpace(volumeName: Self.volumeName(of: root))
+            }
+            throw BackupError.copyFailed(underlying: "\(error)")
+        }
+        // The quick checksum goes into the record, and finds most damage at once.
+        do {
+            let src = try Self.fingerprint(url)
+            let dst = try Self.fingerprint(copyURL)
+            guard src == dst, FileContent.isSame(url, copyURL, goOn: goOn == nil ? nil : { heard(half + $0) }) else {
+                if stopped { throw CancellationError() }
+                throw BackupError.copyFailed(
+                    underlying: "verification failed (\(src.size) → \(dst.size) bytes)")
+            }
+            return PreparedBackup(source: url, stamp: stamp, copy: copyURL, id: id, size: src.size, checksum: src.sum)
+        } catch let e as BackupError {
+            Self.removeFolder(of: copyURL)
+            throw e
+        } catch {
+            Self.removeFolder(of: copyURL)
+            if error is CancellationError { throw error }
+            throw BackupError.copyFailed(underlying: "verification failed: \(error)")
+        }
+    }
+
+    // MARK: - Safety copies
+
+    /// Room for a safety copy of `size` bytes: 5 GB stay free on the disk. The limit for backups does not count
+    /// here, because these copies go by themselves.
+    package nonisolated func hasRoom(for size: Int64) -> Bool {
+        var place = root
+        while !FileManager.default.fileExists(atPath: place.path), place.path != "/" { place.deleteLastPathComponent() }
+        let free = (try? place.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        return free.map { $0 - size > 5_000_000_000 } ?? true
+    }
+
+    /// Files `ready` as a safety copy (`BackupSafety`): its file is deleted next, because `stays` is there. `place`: the
+    /// one of the two where the photo's history is now, which it follows from there. Nil, and the copy is gone,
+    /// when the file is not the one that was copied any more. The record that comes back names the real path, for
+    /// putting the file back.
+    package func keepAside(_ ready: PreparedBackup, photo: UUID, stays: URL, guarding place: URL) throws -> BackupRecord? {
+        prepare()
+        guard isStillGood(ready) else { return nil }
+        let url = ready.source
+        let aside = url.deletingLastPathComponent().appendingPathComponent(".shrike-stale-\(UUID().uuidString)-\(url.lastPathComponent)")
+        let safety = BackupSafety(photo: photo, source: CanonicalPath.of(url), goal: CanonicalPath.of(stays))
+        let record = BackupRecord(id: ready.id, originalPath: CanonicalPath.of(aside), backupPath: ready.copy.path, createdAt: now(),
+                                  reason: .replace, byteSize: ready.size, checksum: ready.checksum, sequence: 0, detachedAt: now(),
+                                  detachedFrom: CanonicalPath.of(place), safety: safety)
+        do { try Self.writeRecord(record, in: ready.copy.deletingLastPathComponent()) } catch {
+            discard(ready)
+            throw Self.isOutOfSpace(error) ? BackupError.insufficientSpace(volumeName: Self.volumeName(of: root))
+                                           : BackupError.recordWriteFailed(underlying: "\(error)")
+        }
+        insert(record)
+        detachedBy?[Self.key(for: place), default: []].insert(Self.key(for: aside))
+        return record.with(originalPath: CanonicalPath.of(url))
+    }
+
+    /// The operation that made these safety copies is over, and the histories are where their photos are.
+    package func landed(_ copies: [BackupRecord]) {
+        prepare()
+        for copy in copies {
+            guard let filed = filed(copy.id), var safety = filed.safety, !safety.hasLanded else { continue }
+            safety.hasLanded = true
+            replace(filed, with: filed.with(safety: safety, place: filed.detachedFrom, clock: nil))
+        }
+    }
+
+    private func filed(_ id: UUID) -> BackupRecord? {
+        recordKeys?[id].flatMap { index?[$0]?.first { $0.id == id } }
+    }
+
+    /// For a safety copy, which is alone in its chain. Keeps `detachedBy` in step.
+    private func replace(_ old: BackupRecord, with new: BackupRecord) {
+        guard let key = recordKeys?[old.id] else { return }
+        if let place = old.detachedFrom { detachedBy?[Self.key(for: URL(fileURLWithPath: place))]?.remove(key) }
+        if let place = new.detachedFrom { detachedBy?[Self.key(for: URL(fileURLWithPath: place)), default: []].insert(key) }
+        index?[key] = [new]
+        do { try Self.writeRecord(new, in: new.backupURL.deletingLastPathComponent()) } catch {
+            Self.log.error("safety copy not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func landedSafetyCopies(at key: String) -> [BackupRecord] {
+        (detachedBy?[key] ?? []).compactMap { index?[$0]?.first }.filter { $0.safety?.hasLanded == true }
+    }
+
+    /// The safety copies of photos that are at `urls` right now, for a delete by Shrike: `forget` them after it.
+    package func safetyCopies(ofPhotosAt urls: [URL]) -> [BackupRecord] {
+        prepare()
+        return urls.flatMap { url in landedSafetyCopies(at: Self.key(for: url)).filter { isPhoto(of: $0, at: url) } }
+    }
+
+    /// Every one of these copies is still in the store.
+    package func has(_ copies: [BackupRecord]) -> Bool {
+        prepare()
+        return copies.allSatisfy { recordKeys?[$0.id] != nil }
+    }
+
+    /// The file at `url` is the photo of this safety copy. The same size is enough; when the photo was changed since,
+    /// its history or its camera date says so.
+    private func isPhoto(of copy: BackupRecord, at url: URL) -> Bool {
+        guard let size = Self.writeStamp(of: url)?.size else { return false }
+        return size == copy.byteSize || history(of: copy, at: url) != nil || Self.wasEdited(copy.backupURL, to: url)
+    }
+
+    /// Shrike changed the photo at `url` after the move: the backup it made for that is the photo as it was moved. (A
+    /// backup from before the move came along and proves nothing.) By the quick checksum, which does not see the middle
+    /// of a big file.
+    private func history(of copy: BackupRecord, at url: URL) -> BackupRecord? {
+        guard copy.checksum != nil else { return nil }
+        return chain(for: url).first { $0.createdAt > copy.createdAt && $0.checksum == copy.checksum && $0.byteSize == copy.byteSize }
+    }
+
+    /// The file at `url` has other bytes but is the same photo. A sidecar changes whenever its RAW is developed.
+    /// `ofOneSize`: a picture of the very same size with other bytes is broken rather than edited.
+    static func wasEdited(_ copy: URL, to url: URL, ofOneSize: Bool = false) -> Bool {
+        ["xmp", "aae"].contains(url.pathExtension.lowercased()) || (!ofOneSize && showSamePhoto(copy, url))
+    }
+
+    /// A safety copy whose time is over.
+    /// A class, like `BackupRecord`: every field is a constant.
+    package final class DueCopy: Sendable {
+        package let record: BackupRecord
+        package let photo: UUID
+        /// Where the photo should be, and where else it can be after a crash.
+        package let place: URL
+        package let others: [URL]
+        /// The backup of the photo as it was moved, by its quick checksum.
+        package let history: BackupRecord?
+        /// Held already; it only goes when the photo turns up after all.
+        package let isHeld: Bool
+        /// It has waited for its disk long enough.
+        package let isOverdue: Bool
+        init(record: BackupRecord, photo: UUID, place: URL, others: [URL], history: BackupRecord?, isHeld: Bool, isOverdue: Bool) {
+            self.record = record; self.photo = photo; self.place = place; self.others = others
+            self.history = history; self.isHeld = isHeld; self.isOverdue = isOverdue
+        }
+    }
+
+    /// Safety copies that are a day old, and the held ones. Those the user does not want go here, and so does what a
+    /// crash left of a copy that was never finished: its file was not deleted.
+    package func dueSafetyCopies() -> [DueCopy] {
+        prepare()
+        let now = self.now()
+        orphans.removeAll { orphan in
+            guard Self.isHalfSafetyCopy(orphan.entry), let day = orphan.day, day < now.addingTimeInterval(-2 * Self.safetyTime),
+                  (try? FileManager.default.removeItem(at: orphan.entry)) != nil else { return false }
+            Self.removeIfEmpty(orphan.entry.deletingLastPathComponent())
+            return true
+        }
+        return Array((index ?? [:]).values).compactMap { chain -> DueCopy? in
+            guard let record = chain.first, let clock = record.detachedAt else { return nil }
+            let hold = Self.hold(of: chain)
+            guard let safety = hold?.moved ?? record.safety, hold != nil || now >= clock.addingTimeInterval(Self.safetyTime) else { return nil }
+            if hold == nil, safety.isReleased { _ = delete(record); return nil }
+            let place = URL(fileURLWithPath: hold?.path ?? record.detachedFrom ?? safety.goal)
+            return DueCopy(record: record, photo: safety.photo, place: place, others: [safety.goal, safety.source].map { URL(fileURLWithPath: $0) },
+                           history: history(of: record, at: place), isHeld: hold != nil,
+                           isOverdue: now >= clock.addingTimeInterval(Self.safetyPatience))
+        }
+    }
+
+    /// The end of a safety copy, from what was seen at `due.place`. Nothing when the photo was moved meanwhile.
+    /// `holdAt`: the photo is not there; it is held, to be put back at that path.
+    package func settle(_ due: DueCopy, holdAt path: URL? = nil, stars: FileRecord? = nil) {
+        prepare()
+        guard let filed = filed(due.record.id), filed.detachedFrom == due.record.detachedFrom, filed.heldFor == due.record.heldFor,
+              let key = recordKeys?[filed.id] else { return }
+        if let path { setHold(BackupHold(path: CanonicalPath.of(path), photo: due.photo, stars: stars), key: key, clock: nil) }
+        else { _ = delete(filed) }
+    }
+
+    /// Nobody needs this copy: the file it is of was not deleted, or is back.
+    package func forget(_ record: BackupRecord) {
+        prepare()
+        if let key = recordKeys?[record.id], let filed = index?[key]?.first(where: { $0.id == record.id }) { _ = delete(filed) }
+    }
+
+    /// The copy is there and its file has not changed since. A network disk can give a file another date by
+    /// itself: then the content decides. Otherwise the copy goes.
+    private func isStillGood(_ ready: PreparedBackup) -> Bool {
+        if FileManager.default.fileExists(atPath: ready.copy.path),
+           FileStamp(of: ready.source) == ready.stamp || FileContent.isSame(ready.source, ready.copy) { return true }
+        discard(ready)
+        return false
+    }
+
+    /// Makes `ready` a backup: the short part, which needs the caller's turn, because it moves histories. Nil,
+    /// and the copy is gone, when the file is not the one that was copied any more.
+    package func adopt(_ ready: PreparedBackup, reason: BackupReason) throws -> BackupRecord? {
+        prepare()
+        let url = ready.source, dir = ready.copy.deletingLastPathComponent()
+        guard isStillGood(ready) else { return nil }
 
         // A chain that no longer matches the file belongs to another photo: put it aside (it stays
         // in the store until the normal clean-up) so this file starts its own chain.
@@ -292,56 +719,20 @@ public actor BackupStore {
             // `backup()` has no channel for a count: the failure is logged.
             if detach(chainAt: url).failed > 0 { Self.log.error("backup: a stale chain could not be fully saved") }
         }
-
-        let id = UUID()
-        let date = now()
-        let dir = root
-            .appendingPathComponent(Self.dayFolderName(for: date), isDirectory: true)
-            .appendingPathComponent(id.uuidString, isDirectory: true)
-        let copyURL = dir.appendingPathComponent(url.lastPathComponent)
-        do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try copier(url, copyURL)
-        } catch {
-            try? fm.removeItem(at: dir)
-            if Self.isOutOfSpace(error) {
-                throw BackupError.insufficientSpace(volumeName: Self.volumeName(of: root))
-            }
-            throw BackupError.copyFailed(underlying: "\(error)")
-        }
-
-        // Verify before anyone overwrites the original.
-        let fp: (size: Int64, sum: String)
-        do {
-            let src = try Self.fingerprint(url)
-            let dst = try Self.fingerprint(copyURL)
-            guard src == dst else {
-                throw BackupError.copyFailed(
-                    underlying: "verification failed (\(src.size) → \(dst.size) bytes)")
-            }
-            fp = src
-        } catch let e as BackupError {
-            try? fm.removeItem(at: dir)
-            throw e
-        } catch {
-            try? fm.removeItem(at: dir)
-            throw BackupError.copyFailed(underlying: "verification failed: \(error)")
-        }
-
         let record = BackupRecord(
-            id: id,
+            id: ready.id,
             originalPath: CanonicalPath.of(url),
-            backupPath: copyURL.path,
-            createdAt: date,
+            backupPath: ready.copy.path,
+            createdAt: now(),
             reason: reason,
-            byteSize: fp.size,
-            checksum: fp.sum,
+            byteSize: ready.size,
+            checksum: ready.checksum,
             sequence: chain(for: url).last.map { ($0.sequence ?? 0) + 1 } ?? 0
         )
         do {
             try Self.writeRecord(record, in: dir)
         } catch {
-            try? fm.removeItem(at: dir)
+            discard(ready)
             throw BackupError.recordWriteFailed(underlying: "\(error)")
         }
         insert(record)
@@ -362,7 +753,8 @@ public actor BackupStore {
     /// file still looks like that. Returns false when the record could not be updated on disk
     /// (the in-memory chain is updated anyway).
     @discardableResult
-    public func noteWritten(_ url: URL) -> Bool {
+    public func noteWritten(_ link: URL) -> Bool {
+        let url = SymbolicLink.realFile(of: link)
         prepare()
         let key = Self.key(for: url)
         checkedMismatch[key] = nil     // the file was just written: forget any "already hashed, different" note
@@ -432,8 +824,14 @@ public actor BackupStore {
     /// a restore can itself be undone; that safety record is returned.
     /// Rating, flag and Finder tags on the file are kept.
     @discardableResult
-    public func restore(_ record: BackupRecord) throws -> BackupRecord? {
-        let (safety, notSaved) = try restoreReporting(record)
+    public nonisolated func restore(_ record: BackupRecord) async throws -> BackupRecord? {
+        await FileWorkGate.shared.enter(.restore, at: record.originalURL)
+        defer { FileWorkGate.shared.leave() }
+        return try await restoreLogging(record)
+    }
+
+    private func restoreLogging(_ record: BackupRecord) throws -> BackupRecord? {
+        let (safety, notSaved) = try restoreUnderGate(record)
         // No channel for a count here (UI callers, `LosslessRotator.undo`): the failure is logged.
         if notSaved > 0 { Self.log.error("restore: the restored photo's history could not be fully saved") }
         return safety
@@ -442,11 +840,18 @@ public actor BackupStore {
     /// `restore`, plus how many photos' backup information could not be saved (0 or 1): a record of the
     /// chain the heal moved back, or its new stamp, could not be written (in memory the chain is right;
     /// after a relaunch it may be filed at the old place). For callers with a `backupsNotSaved` channel.
-    package func restoreReporting(_ record: BackupRecord) throws -> (safety: BackupRecord?, notSaved: Int) {
+    package nonisolated func restoreReporting(_ record: BackupRecord) async throws -> (safety: BackupRecord?, notSaved: Int) {
+        await FileWorkGate.shared.enter(.restore, at: record.originalURL)
+        defer { FileWorkGate.shared.leave() }
+        return try await restoreUnderGate(record)
+    }
+
+    /// `restoreReporting` for a caller that holds `FileWorkGate`.
+    package func restoreUnderGate(_ record: BackupRecord) throws -> (safety: BackupRecord?, notSaved: Int) {
         prepare()
         // Bytes first. The safety copy of whatever file sits at the path joins THAT file's own chain (or
         // starts a new chain as its record 0), so it is never filed in another photo's chain.
-        let safety = try restoreBytes(from: record.backupURL, to: record.originalURL, safetyReason: .restore)
+        let safety = try restoreBytes(from: record.backupURL, to: record.originalURL, safetyReason: .restore, everyByte: isHeld(record))
         // Then the chain of the restored record becomes the live chain at the path again, if it was put
         // aside; `rekey` puts the chain that holds the safety copy aside under the path guard.
         guard let failed = healParkedChain(of: record) else { return (safety, 0) }
@@ -473,12 +878,12 @@ public actor BackupStore {
     /// a file), and the record's own chain moves there with the guards that follow it. Bytes first: when
     /// this throws (a file is at `url`, the folder is not writable) no chain has moved. Returns how many
     /// photos' backup information could not be saved (0 or 1).
-    package func restore(_ record: BackupRecord, toFreePath url: URL) throws -> Int {
+    package func restoreUnderGate(_ record: BackupRecord, toFreePath url: URL) throws -> Int {
         prepare()
         guard !FileManager.default.fileExists(atPath: url.path) else {
             throw BackupError.restoreFailed(underlying: "a file is at \(url.lastPathComponent)")
         }
-        _ = try restoreBytes(from: record.backupURL, to: url, safetyReason: .restore)   // no file there: no safety copy
+        _ = try restoreBytes(from: record.backupURL, to: url, safetyReason: .restore, everyByte: isHeld(record))   // no file there: no safety copy
         var failed = 0
         if let key = recordKeys?[record.id], let first = index?[key]?.first {
             failed += rekey(from: URL(fileURLWithPath: first.originalPath), to: url)
@@ -491,7 +896,14 @@ public actor BackupStore {
     /// file's original — its oldest record — back atomically. Returns the
     /// pre-revert record (Undo restores it).
     @discardableResult
-    public func revertToOriginal(_ url: URL) throws -> BackupRecord {
+    public nonisolated func revertToOriginal(_ url: URL) async throws -> BackupRecord {
+        await FileWorkGate.shared.enter(.revert, at: url)
+        defer { FileWorkGate.shared.leave() }
+        return try await revertUnderGate(url)
+    }
+
+    private func revertUnderGate(_ link: URL) throws -> BackupRecord {
+        let url = SymbolicLink.realFile(of: link)
         prepare()
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw BackupError.sourceMissing
@@ -504,12 +916,22 @@ public actor BackupStore {
         return safety
     }
 
+    /// The record's chain holds the only copy of a photo.
+    private func isHeld(_ record: BackupRecord) -> Bool {
+        recordKeys?[record.id].flatMap { index?[$0] }.map(Self.isHeld) ?? false
+    }
+
+    /// `everyByte`: the hold ends with this restore, so the file that is written is compared completely
+    /// with the backup before it gets its name.
     private func restoreBytes(from backup: URL, to original: URL,
-                              safetyReason: BackupReason) throws -> BackupRecord? {
+                              safetyReason: BackupReason, everyByte: Bool = false) throws -> BackupRecord? {
         let activeWork = ActiveWork.shared.begin(kind: .restore, detail: original.lastPathComponent)
         defer { ActiveWork.shared.end(activeWork) }
         let fm = FileManager.default
         guard fm.fileExists(atPath: backup.path) else { throw BackupError.backupMissing }
+        NetworkDate.settle(original)
+        let before = FileStamp(of: original)
+        if before != nil { try FileOps.checkCanChange(original) }
         var safety: BackupRecord?
         var carried: [String: Data?] = [:]
         if fm.fileExists(atPath: original.path) {
@@ -522,14 +944,23 @@ public actor BackupStore {
         let tmp = original.deletingLastPathComponent().appendingPathComponent(
             TemporaryFileSweeper.hiddenTempName(for: original.lastPathComponent, marker: "shrikerestore"))
         do {
-            try fm.copyItem(at: backup, to: tmp)
-            if fm.fileExists(atPath: original.path) {
-                _ = try fm.replaceItemAt(original, withItemAt: tmp)
+            try copier(backup, tmp)
+            FileOps.unlock(own: tmp)         // backups of older versions can have it
+            guard !everyByte || FileContent.isSame(tmp, backup) else {
+                throw BackupError.restoreFailed(underlying: "the copy of \(original.lastPathComponent) is not complete")
+            }
+            // Another app's version saved since the safety copy is in no backup: it stays.
+            guard FileStamp(of: original) == before else {
+                throw BackupError.restoreFailed(underlying: "\(original.lastPathComponent) was changed at the same moment")
+            }
+            if before != nil {
+                try FileOps.replace(original, with: tmp)
             } else {
-                try fm.moveItem(at: tmp, to: original)
+                try FileOps.renameExclusive(from: tmp, to: original)
             }
         } catch {
-            try? fm.removeItem(at: tmp)
+            FileOps.removeOwn(tmp)
+            if let safety, let lost = bringBackIfGone(safety) { throw lost }
             throw BackupError.restoreFailed(underlying: "\(error)")
         }
         for (name, value) in carried {
@@ -543,23 +974,41 @@ public actor BackupStore {
         return safety
     }
 
+    /// After a failed save over `record`'s photo, of which `record` is the backup made for it: the photo is at its
+    /// place, or it comes back. When that is not possible either, its backups are held, so they never
+    /// expire and Kept Photos has it, and the error says so.
+    package func bringBackIfGone(_ record: BackupRecord, stars: FileRecord? = nil) -> FileOpsError? {
+        let url = record.originalURL
+        guard !FileOps.exists(url) || FileOps.isLeftover(url) else { return nil }
+        _ = try? restoreUnderGate(record)
+        if FileContent.isSame(url, record.backupURL) { return nil }
+        detachForReplace(chainAt: url, untilRestored: true, stars: stars)
+        // A disk that was pulled took nothing away. The hold ends by itself when the photo is there again (`heldPhotos`).
+        let folder = url.deletingLastPathComponent()
+        if !FileOps.isDirectory(folder) {
+            return .io(url, reason: "\(FileOps.unavailable(folder).errorDescription ?? "") A copy of the photo as it was is in Shrike's backups.")
+        }
+        return .io(url, reason: "The disk took the photo out of its folder. It is safe in Shrike's backups: put it back with Kept Photos.")
+    }
+
     // MARK: - Lookup
 
     /// Every record for `url`, newest first.
     public func records(for url: URL) -> [BackupRecord] {
         prepare()
-        return chain(for: url).reversed()
+        return chain(for: SymbolicLink.realFile(of: url)).reversed()
     }
 
     /// Newest record for `url`, if any.
     public func latest(for url: URL) -> BackupRecord? {
         prepare()
-        return chain(for: url).last
+        return chain(for: SymbolicLink.realFile(of: url)).last
     }
 
     /// Live path and backup availability, rather than an unconditional
     /// promise derived from an old badge/index entry.
-    public func availability(for url: URL) -> BackupAvailability {
+    public func availability(for link: URL) -> BackupAvailability {
+        let url = SymbolicLink.realFile(of: link)
         prepare()
         let records = activeChain(for: url)
         let original = records.first
@@ -576,7 +1025,8 @@ public actor BackupStore {
     }
 
     /// Pencil-badge state for one file.
-    public func state(for url: URL) -> BackupState {
+    public func state(for link: URL) -> BackupState {
+        let url = SymbolicLink.realFile(of: link)
         prepare()
         return state(ofChain: activeChain(for: url), file: url)
     }
@@ -586,8 +1036,10 @@ public actor BackupStore {
         prepare()
         var out: [URL: BackupState] = [:]
         out.reserveCapacity(urls.count)
+        guard index?.isEmpty == false else { return Dictionary(uniqueKeysWithValues: Set(urls).map { ($0, .none) }) }
         for url in urls {
-            out[url] = state(ofChain: activeChain(for: url), file: url)
+            let file = SymbolicLink.realFile(of: url)
+            out[url] = state(ofChain: activeChain(for: file), file: file)
         }
         return out
     }
@@ -633,8 +1085,11 @@ public actor BackupStore {
         // not the photo has a chain of its own at `old`. Only here, never in the private
         // core: `detach(chainAt:)` moves a chain away because the FILE at that path changed, and the
         // other put-aside chains still guard that path.
-        let followed = rewriteReferrers(from: oldKey, to: new)
-        return followed + rekey(from: old, to: new, detached: nil)
+        let safety = landedSafetyCopies(at: oldKey)
+        let failed = rewriteReferrers(from: oldKey, to: new) + rekey(from: old, to: new, detached: nil)
+        // Shrike had the photo in its hands: it was there.
+        for copy in safety where isPhoto(of: copy, at: new) { forget(copy) }
+        return failed
     }
 
     /// Rewrites `detachedFrom` of every chain that names `oldKey` and saves it. Returns how many
@@ -672,11 +1127,15 @@ public actor BackupStore {
     /// that belong to a photo that is gone (a Replace victim, a history without proof of its photo).
     @discardableResult
     package func parkWithClock(chainAt url: URL) -> (aside: URL, failed: Int) {
+        park(chainAt: url, holdFor: nil)
+    }
+
+    private func park(chainAt url: URL, holdFor hold: BackupHold?) -> (aside: URL, failed: Int) {
         prepare()
         let name = ".shrike-stale-\(UUID().uuidString)-\(url.lastPathComponent)"
         let aside = url.deletingLastPathComponent().appendingPathComponent(name)
         checkedMismatch[Self.key(for: url)] = nil
-        let failed = rekey(from: url, to: aside, detached: (now(), nil))
+        let failed = rekey(from: url, to: aside, detached: (now(), nil), holdFor: hold)
         return (aside, failed)
     }
 
@@ -688,7 +1147,8 @@ public actor BackupStore {
         guard let newest = chain(for: chainURL).last, let size = newest.writtenSize,
               let modified = newest.writtenModified, let now = Self.writeStamp(of: file) else { return nil }
         guard now.size == size else { return false }
-        if now.modified == modified { return true }
+        // The next photo of a burst can have the same size and date. Under another name the content decides.
+        if now.modified == modified, newest.writtenChecksum == nil || Self.key(for: chainURL) == Self.key(for: file) { return true }
         guard let sum = newest.writtenChecksum, let current = try? Self.contentHash(file, like: sum) else { return false }
         return current == sum
     }
@@ -698,18 +1158,234 @@ public actor BackupStore {
     /// that chain, so they follow the victim and not whatever photo sits at `url` next.
     /// Not for `backup()`'s stale branch: there the older guards are the same photo's.
     /// Cost: one small JSON write per record of each older guard.
+    ///
+    /// `untilRestored`: the victim is about to be deleted and the new photo is not at its place yet. The
+    /// chain is then held (`heldFor`) until `startClock(chainAt:)` or until the victim is back,
+    /// so a failure or a crash in between never puts the only copy on the clock. `photo` is the same for all
+    /// files of one photo; `stars` are its rating and flag now.
     @discardableResult
-    package func detachForReplace(chainAt url: URL) -> (aside: URL, failed: Int) {
+    package func detachForReplace(chainAt url: URL, untilRestored: Bool = false, photo: UUID = UUID(),
+                                  stars: FileRecord? = nil) -> (aside: URL, failed: Int) {
         prepare()
         let urlKey = Self.key(for: url)
-        let older = detachedBy?[urlKey] ?? []
+        // The replaced photo has a backup of its own now. Another photo's safety copy goes on waiting at `url`.
+        let safety = landedSafetyCopies(at: urlKey)
+        for copy in safety where isPhoto(of: copy, at: url) { forget(copy) }
+        let older = (detachedBy?[urlKey] ?? []).filter { index?[$0]?.first?.safety == nil }
         // The victim is kept by the retention clock only, not by the file that now sits at
         // its path: otherwise every Replace would keep a full-size copy for as long as any file is there.
-        let result = parkWithClock(chainAt: url)
+        let result = park(chainAt: url, holdFor: untilRestored ? BackupHold(path: CanonicalPath.of(url), photo: photo, stars: stars) : nil)
         let (failed, followed) = pointGuards(older, at: result.aside)
         detachedBy?[urlKey]?.subtract(older)
         if !followed.isEmpty { detachedBy?[Self.key(for: result.aside), default: []].formUnion(followed) }
         return (result.aside, result.failed + failed)
+    }
+
+    /// The new photo is at its place: the replaced photo's chain, held since `detachForReplace`, goes on
+    /// the retention clock, counted from now. A record that can't be written stays held on disk (it is
+    /// kept too long, never too short), so there is nothing to report to the user.
+    package func startClock(chainAt aside: URL) {
+        setHold(nil, key: Self.key(for: aside), clock: now())
+    }
+
+    /// The photo of `record` could not be put back: its chain is kept, wherever it is filed, until the
+    /// photo is restored. Returns how many photos' backup information could not be saved (0 or 1).
+    package func keepUntilRestored(_ record: BackupRecord, photo: UUID = UUID(), stars: FileRecord? = nil) -> Int {
+        prepare()
+        // Filed under its own path: that is the live chain of the photo there, with nothing to put back.
+        guard let key = recordKeys?[record.id], key != Self.key(for: record.originalURL) else { return 0 }
+        return setHold(BackupHold(path: record.originalPath, photo: photo, stars: stars), key: key, clock: nil) > 0 ? 1 : 0
+    }
+
+    @discardableResult
+    private func setHold(_ hold: BackupHold?, key: String, clock: Date?) -> Int {
+        prepare()
+        var failed = 0
+        for (i, rec) in (index?[key] ?? []).enumerated() where (rec.heldFor == nil) != (hold == nil) {
+            let updated = rec.held(for: hold, clock: clock)
+            if rec.safety != nil, let place = rec.detachedFrom { detachedBy?[Self.key(for: URL(fileURLWithPath: place))]?.remove(key) }
+            index?[key]?[i] = updated
+            do { try Self.writeRecord(updated, in: updated.backupURL.deletingLastPathComponent()) } catch {
+                failed += 1
+                Self.log.error("hold not saved: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return failed
+    }
+
+    // MARK: Held photos
+
+    /// Every photo whose only copy is held here, oldest first. Waits for a running file operation, whose
+    /// own old photos are held for a moment.
+    public nonisolated func heldPhotos() async -> [HeldPhoto] {
+        await FileWorkGate.shared.enter(.backups)
+        defer { FileWorkGate.shared.leave() }
+        await settleHeldUnderGate()                 // its disk was away, and is back with the photo on it
+        return await heldPhotosUnderGate()
+    }
+
+    private func heldPhotosUnderGate() -> [HeldPhoto] {
+        prepare()
+        return (index ?? [:]).values.compactMap { chain -> HeldPhoto? in
+            guard let newest = chain.last, let hold = Self.hold(of: chain),
+                  FileManager.default.fileExists(atPath: newest.backupPath) else { return nil }
+            let url = URL(fileURLWithPath: hold.path), folder = url.deletingLastPathComponent()
+            let state: HeldPhoto.State = !FileOps.isDirectory(folder) ? .folderUnavailable : FileOps.exists(url) ? .nameTaken : .missing
+            return HeldPhoto(id: newest.id, photo: hold.photo, url: url, heldSince: newest.detachedAt ?? newest.createdAt,
+                             byteSize: newest.byteSize, state: state, missingDisk: FileOps.missingDisk(of: folder), wasMoved: hold.moved != nil)
+        }.coldSorted { ($0.heldSince, $0.url.path) < ($1.heldSince, $1.url.path) }
+    }
+
+    /// Puts one photo back: all its files (`HeldPhoto.photo` is the same for them) under ONE name, with their
+    /// history, stars and flag. That is the photo's own name, or, when a file of any of these names is there, a
+    /// free " 2" name for all of them, so a RAW never ends up next to somebody else's JPEG. Never
+    /// writes over a file. All or nothing: when it throws (a `FileOpsError`, with texts for the user)
+    /// nothing was put back and every file is still held. Returns where each file is, by id.
+    @discardableResult
+    public nonisolated func restoreHeld(_ ids: [UUID], ratings: MetadataStore?) async throws -> [UUID: URL] {
+        let work = ActiveWork.shared.begin(kind: .restore, detail: "Put back \(ids.count) file(s)")
+        defer { ActiveWork.shared.end(work) }
+        await FileWorkGate.shared.enter(.restore)
+        defer { FileWorkGate.shared.leave() }
+        let back = try await restoreHeldUnderGate(ids)
+        for file in back { if let ratings, let stars = file.stars { await ratings.giveBack(stars, at: file.url) } }
+        return Dictionary(uniqueKeysWithValues: back.map { ($0.id, $0.url) })
+    }
+
+    /// One file on its own. For a photo with several files use the ids of all of them in one call.
+    @discardableResult
+    public nonisolated func restoreHeld(_ id: UUID, ratings: MetadataStore? = nil) async throws -> URL {
+        guard let url = try await restoreHeld([id], ratings: ratings)[id] else { throw FileOpsError.notFound(root) }
+        return url
+    }
+
+    package func restoreHeldUnderGate(_ ids: [UUID]) throws -> [(id: UUID, url: URL, stars: FileRecord?)] {
+        prepare()
+        var files: [(id: UUID, key: String, record: BackupRecord, hold: BackupHold)] = []
+        for id in ids where !files.contains(where: { $0.id == id }) {
+            guard let key = recordKeys?[id], let chain = index?[key], let record = chain.last, let hold = Self.hold(of: chain),
+                  FileManager.default.fileExists(atPath: record.backupPath) else {
+                throw FileOpsError.io(root, reason: "This photo is not in Shrike's backups any more.")
+            }
+            files.append((id, key, record, hold))
+        }
+        guard let first = files.first else { return [] }
+        let urls = files.map { URL(fileURLWithPath: $0.hold.path) }
+        let folder = URL(fileURLWithPath: first.hold.path).deletingLastPathComponent()
+        let notOne = FileOpsError.io(folder, reason: "These files do not belong to one photo.")
+        // One name for all is right only for files that had one name before, by the rule Replace took them away.
+        guard urls.allSatisfy({ $0.deletingLastPathComponent().path == folder.path }), Self.areDistinct(urls.map(\.lastPathComponent)),
+              Set(urls.map { FileOps.groupKey($0.lastPathComponent) }).count == 1 else { throw notOne }
+        guard FileOps.isDirectory(folder) else { throw FileOps.unavailable(folder) }
+        if let shown = urls.first(where: { FileOps.isLeftover($0) }) { throw FileOps.stillShown(shown, FileOps.tryAgain) }
+
+        let group = ImageGrouping.group(urls, options: .init(keepOrphanCompanions: true)).first
+        let stem = group.map(FileOps.stem(of:)) ?? urls[0].deletingPathExtension().lastPathComponent
+        let targets = FileOps.freeNames(for: urls.map(\.lastPathComponent), stem: stem, in: folder).map { folder.appendingPathComponent($0) }
+        guard Self.areDistinct(targets.map(\.lastPathComponent)) else { throw notOne }
+
+        // Every file completely under a hidden name, then the names, then the histories. Until the last file
+        // is at its place no chain has moved, so a failure leaves all of them held.
+        var temps: [URL] = []
+        var placed: [(url: URL, file: FileOps.PlacedFile?)] = []
+        var target = targets[0]
+        do {
+            for (file, to) in zip(files, targets) {
+                target = to
+                let temp = folder.appendingPathComponent(TemporaryFileSweeper.hiddenTempName(for: to.lastPathComponent, marker: "shrikerestore"))
+                temps.append(temp)
+                try copier(file.record.backupURL, temp)
+                guard FileContent.isSame(temp, file.record.backupURL) else {        // every byte: the hold ends here
+                    throw FileOpsError.io(to, reason: "The copy is not complete.")
+                }
+                try FileOps.flush(temp)
+            }
+            for (temp, to) in zip(temps, targets) {
+                target = to
+                try FileOps.renameExclusive(from: temp, to: to)
+                placed.append((to, FileOps.PlacedFile(at: to)))
+            }
+        } catch {
+            for temp in temps { try? FileManager.default.removeItem(at: temp) }
+            for file in placed where file.file != nil && FileOps.PlacedFile(at: file.url) == file.file {
+                try? FileManager.default.removeItem(at: file.url)
+            }
+            Self.log.error("put back: \(error.localizedDescription, privacy: .public)")
+            throw FileOps.map(error, from: target, to: target)
+        }
+        for (file, to) in zip(files, targets) {
+            guard let oldest = index?[file.key]?.first else { continue }
+            if let moved = file.hold.moved {             // no history of the photo; it waits once more
+                let path = CanonicalPath.of(to)
+                replace(oldest, with: oldest.with(safety: BackupSafety(photo: moved.photo, source: moved.source, goal: path, hasLanded: true),
+                                                  place: path, clock: now()))
+                continue
+            }
+            rekey(from: URL(fileURLWithPath: oldest.originalPath), to: to)       // ends the hold
+            noteWritten(to)
+        }
+        return zip(files, targets).map { ($0.id, $1, $0.hold.stars) }
+    }
+
+    /// No two of the names are one name on a disk that ignores case.
+    private static func areDistinct(_ names: [String]) -> Bool {
+        Set(names.map(CanonicalPath.fold)).count == names.count
+    }
+
+    /// The user does not want these files back: from now on their copies are kept for the retention time only.
+    public func releaseHeld(_ ids: [UUID]) {
+        prepare()
+        for id in ids { if let key = recordKeys?[id] { setHold(nil, key: key, clock: now()) } }
+    }
+
+    public func releaseHeld(_ id: UUID) { releaseHeld([id]) }
+
+    /// The user keeps the new photo and not this old one: `releaseHeld` for the files of ONE photo, but only
+    /// while a photo really has one of its names. The question can be hours old, and without the new photo
+    /// the held copy is the only one. False: nothing is there, nothing was released.
+    public nonisolated func releaseHeldIfReplaced(_ ids: [UUID]) async -> Bool {
+        await FileWorkGate.shared.enter(.backups)
+        defer { FileWorkGate.shared.leave() }
+        return await releaseHeldIfReplacedUnderGate(ids)
+    }
+
+    private func releaseHeldIfReplacedUnderGate(_ ids: [UUID]) -> Bool {
+        prepare()
+        let holds = ids.compactMap { recordKeys?[$0] }.compactMap { index?[$0]?.last?.heldFor }
+        guard !holds.isEmpty else { return true }                // answered already
+        guard HeldPhoto.photoNames(holds.map { URL(fileURLWithPath: $0.path) }).contains(where: FileOps.isProven) else { return false }
+        releaseHeld(ids)
+        return true
+    }
+
+    /// At launch: a held photo that is at its place after all (a crash just before the delete, the user
+    /// copied it back) gets its history back and is not held any more. Only when every byte is the same and the
+    /// file there has no history of its own. The comparison runs outside the store: a big file must not
+    /// hold up the grid.
+    package nonisolated func settleHeldUnderGate() async {
+        for (id, copy, url) in await heldAtTheirPlace() where FileContent.isSame(copy, url) { await endHold(id, at: url) }
+    }
+
+    private func heldAtTheirPlace() -> [(id: UUID, copy: URL, url: URL)] {
+        prepare()
+        return (index ?? [:]).values.compactMap { chain in
+            guard let newest = chain.last, let hold = Self.hold(of: chain), hold.moved == nil else { return nil }
+            let url = URL(fileURLWithPath: hold.path)
+            guard self.chain(for: url).isEmpty, isContent(of: newest, at: url) else { return nil }
+            return (newest.id, newest.backupURL, url)
+        }
+    }
+
+    private func endHold(_ id: UUID, at url: URL) {
+        guard let key = recordKeys?[id], let oldest = index?[key]?.first, chain(for: url).isEmpty else { return }
+        rekey(from: URL(fileURLWithPath: oldest.originalPath), to: url)
+    }
+
+    /// The file at `url` has the size and the quick checksum (first and last MiB) of `record`. A first look:
+    /// never enough to delete something or to end a hold (`FileContent.isSame`).
+    package func isContent(of record: BackupRecord, at url: URL) -> Bool {
+        guard let sum = record.checksum, let current = try? Self.fingerprint(url) else { return false }
+        return current.size == record.byteSize && current.sum == sum
     }
 
     /// Puts the chain at `url` aside under a throw-away name and starts the retention clock.
@@ -746,7 +1422,7 @@ public actor BackupStore {
     }
 
     @discardableResult
-    private func rekey(from old: URL, to new: URL, detached: (at: Date, from: String?)?) -> Int {
+    private func rekey(from old: URL, to new: URL, detached: (at: Date, from: String?)?, holdFor hold: BackupHold? = nil) -> Int {
         prepare()
         let oldKey = Self.key(for: old)
         let newKey = Self.key(for: new)
@@ -758,7 +1434,7 @@ public actor BackupStore {
         let newPath = CanonicalPath.of(new)
         var moved: [BackupRecord] = []
         for rec in moving {
-            let updated = rec.moved(to: newPath, detached: detached)
+            let updated = rec.moved(to: newPath, detached: detached, holdFor: hold)
             do { try Self.writeRecord(updated, in: rec.backupURL.deletingLastPathComponent()) } catch {
                 failed += 1
                 Self.log.error("rekey: record \(rec.id.uuidString, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
@@ -768,7 +1444,7 @@ public actor BackupStore {
         index?[oldKey] = nil
         index?[newKey, default: []].append(contentsOf: moved)
         for rec in moved { recordKeys?[rec.id] = newKey }
-        index?[newKey]?.sort(by: BackupRecord.chainOrder)
+        if let chain = index?[newKey] { index?[newKey] = chain.coldSorted(by: BackupRecord.chainOrder) }
         return failed
     }
 
@@ -788,16 +1464,24 @@ public actor BackupStore {
         return total
     }
 
+    private func safetyCopyBytes() -> Int64 {
+        let copies = (index ?? [:]).values.filter { Self.isSafety($0) }.joined().reduce(Int64(0)) { $0 + Self.size(of: $1) }
+        return orphans.reduce(copies) { Self.isHalfSafetyCopy($1.entry) ? $0 + Self.directorySize($1.entry) : $0 }
+    }
+
+    /// A safety copy, waiting or held.
+    private static func isSafety(_ chain: [BackupRecord]) -> Bool { chain.first?.safety != nil || hold(of: chain)?.moved != nil }
+    private static func isHalfSafetyCopy(_ entry: URL) -> Bool { entry.pathExtension == safetySuffix }
+
     /// Bytes used, the cap, and whether the store is over it (for one line in Settings).
     public func usage() -> BackupUsage {
-        BackupUsage(usedBytes: totalBytes(), capBytes: maxBytes())
+        BackupUsage(usedBytes: totalBytes(), capBytes: maxBytes(), safetyCopyBytes: safetyCopyBytes())
     }
 
     // MARK: - Reap
 
-    /// Retention then size cap. Run by the UI 10 s after first paint,
-    /// then every 24 h; also once on the first backup of a session.
-    /// Deletion is permanent.
+    /// Retention then size cap. Only the first backup of a session starts it
+    /// (`cleanUpOnce`). Deletion is permanent.
     @discardableResult
     public func reap(now date: Date? = nil) -> ReapReport {
         prepare()
@@ -810,14 +1494,18 @@ public actor BackupStore {
         report.freedBytes += freed
 
         // 2. Size cap.
-        var total = totalBytes()
+        // Held copies are never removed. Counted here, they would make other photos' records go instead.
+        // Safety copies neither: they have their own clean-up.
+        let held = (index ?? [:]).values.filter { Self.isHeld($0) && !Self.isSafety($0) }.joined().reduce(Int64(0)) { $0 + Self.size(of: $1) }
+        let safety = safetyCopyBytes()
+        var total = totalBytes() - held - safety
         let cap = maxBytes()
         if cap > 0, total > cap {
             let graceCutoff = now.addingTimeInterval(-Self.capGrace)
             var nonOriginals: [BackupRecord] = []
             var orphanedOriginals: [BackupRecord] = []
             for recs in (index ?? [:]).values {
-                guard let first = recs.first else { continue }
+                guard let first = recs.first, !Self.isHeld(recs), first.safety == nil else { continue }
                 let fileExists = keepsOriginal(first, now: now)
                 for (i, rec) in recs.enumerated() where rec.createdAt < graceCutoff {
                     if i == 0 {
@@ -828,8 +1516,8 @@ public actor BackupStore {
                     }
                 }
             }
-            let queue = nonOriginals.sorted(by: BackupRecord.chainOrder)
-                + orphanedOriginals.sorted(by: BackupRecord.chainOrder)
+            let queue = nonOriginals.coldSorted(by: BackupRecord.chainOrder)
+                + orphanedOriginals.coldSorted(by: BackupRecord.chainOrder)
             for rec in queue where total > cap {
                 let size = Self.size(of: rec)
                 if delete(rec) {
@@ -838,9 +1526,9 @@ public actor BackupStore {
                     report.freedBytes += size
                 }
             }
-            report.overCap = total > cap
         }
-        report.totalBytes = total
+        report.totalBytes = total + held + safety
+        report.overCap = cap > 0 && total + held > cap
         return report
     }
 
@@ -848,8 +1536,15 @@ public actor BackupStore {
     /// Only files inside the backup root go; the photos the backups were made from are
     /// never touched. After this, Revert to Original and Undo of a save have nothing to
     /// restore from. Returns how many backups and bytes went.
+    /// Waits for a running file operation: the copy of an old photo can be the only one at that moment.
     @discardableResult
-    public func deleteAll() -> (removed: Int, freedBytes: Int64) {
+    public nonisolated func deleteAll() async -> (removed: Int, freedBytes: Int64) {
+        await FileWorkGate.shared.enter(.backups)
+        defer { FileWorkGate.shared.leave() }
+        return await deleteAllUnderGate()
+    }
+
+    private func deleteAllUnderGate() -> (removed: Int, freedBytes: Int64) {
         prepare()
         var removed = 0
         var freed: Int64 = 0
@@ -889,7 +1584,7 @@ public actor BackupStore {
         var removed = 0
         var freed: Int64 = 0
         for recs in (index ?? [:]).values {
-            guard let first = recs.first else { continue }
+            guard let first = recs.first, !Self.isHeld(recs), first.safety == nil else { continue }
             let fileExists = keepsOriginal(first, now: now)
             for (i, rec) in recs.enumerated() where rec.createdAt < cutoff {
                 if i == 0 && fileExists { continue }
@@ -898,7 +1593,7 @@ public actor BackupStore {
             }
         }
         orphans.removeAll { orphan in
-            guard let day = orphan.day, day < cutoff else { return false }
+            guard let day = orphan.day, day < cutoff, !Self.isHalfSafetyCopy(orphan.entry) else { return false }
             let size = Self.directorySize(orphan.entry)
             guard (try? FileManager.default.removeItem(at: orphan.entry)) != nil else { return false }
             Self.removeIfEmpty(orphan.entry.deletingLastPathComponent())
@@ -909,10 +1604,20 @@ public actor BackupStore {
         return (removed, freed)
     }
 
+    /// The hold of a chain. Normally every record has it; when it was only partly written, the ones that do.
+    private static func hold(of chain: [BackupRecord]) -> BackupHold? { chain.last { $0.heldFor != nil }?.heldFor }
+
+    /// A chain with the only copy of a removed photo: no clean-up touches any of its records. One held
+    /// record is enough, so a hold that was only partly written still protects the whole chain.
+    private static func isHeld(_ chain: [BackupRecord]) -> Bool {
+        chain.contains { $0.heldFor != nil }
+    }
+
     /// True when the original of the chain whose first record is `first` must be kept. A chain that
     /// was put aside is kept until retention has run out counted from the moment it was put aside;
     /// any other chain while its file may still exist.
     private func keepsOriginal(_ first: BackupRecord, now: Date, depth: Int = 0) -> Bool {
+        if first.heldFor != nil { return true }
         guard let detachedAt = first.detachedAt else { return Self.originalMayStillExist(atPath: first.originalPath) }
         // The chain was put aside, but a file still sits at the real path (another app changed it, a
         // Replace put another photo there): keep the original as 0.2.32 did. The store may stay over
@@ -963,7 +1668,7 @@ public actor BackupStore {
     private func insert(_ rec: BackupRecord) {
         let key = Self.key(for: rec.originalURL)
         index?[key, default: []].append(rec)
-        index?[key]?.sort(by: BackupRecord.chainOrder)
+        if let chain = index?[key] { index?[key] = chain.coldSorted(by: BackupRecord.chainOrder) }
         recordKeys?[rec.id] = key
     }
 
@@ -976,6 +1681,7 @@ public actor BackupStore {
     /// Remove a record's folder and drop it from the index.
     private func delete(_ rec: BackupRecord) -> Bool {
         let entry = rec.backupURL.deletingLastPathComponent()
+        FileOps.unlock(own: rec.backupURL)
         guard (try? FileManager.default.removeItem(at: entry)) != nil else { return false }
         let key = Self.key(for: rec.originalURL)
         index?[key]?.removeAll { $0.id == rec.id }
@@ -1009,7 +1715,7 @@ public actor BackupStore {
                 idx[Self.key(for: rec.originalURL), default: []].append(rec)
             }
         }
-        for key in idx.keys { idx[key]?.sort(by: BackupRecord.chainOrder) }
+        for (key, chain) in idx where chain.count > 1 { idx[key] = chain.coldSorted(by: BackupRecord.chainOrder) }
         index = idx
         var referrers: [String: Set<String>] = [:]
         for (staleKey, recs) in idx {
@@ -1093,12 +1799,11 @@ public actor BackupStore {
         }
     }
 
-    private static func removeIfEmpty(_ dir: URL) {
+    static func removeIfEmpty(_ dir: URL) {
         let fm = FileManager.default
-        if let items = try? fm.contentsOfDirectory(atPath: dir.path),
-           items.allSatisfy({ $0 == ".DS_Store" }) {
-            try? fm.removeItem(at: dir)
-        }
+        guard let items = try? fm.contentsOfDirectory(atPath: dir.path), items.allSatisfy({ $0 == ".DS_Store" }) else { return }
+        for item in items { unlink(dir.appendingPathComponent(item).path) }
+        rmdir(dir.path)          // unlike removeItem it does nothing when a copy was started in it just now
     }
 
     private static func writeRecord(_ rec: BackupRecord, in dir: URL) throws {
@@ -1150,6 +1855,22 @@ public actor BackupStore {
         guard parts.count == 3 else { return nil }
         return Calendar(identifier: .gregorian).date(
             from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+}
+
+// MARK: - Symbolic links
+
+/// A symbolic link in a photo folder. Shrike edits, backs up and restores the photo it leads to; moving,
+/// renaming, trashing or replacing the link touches only the link.
+package enum SymbolicLink {
+    package static func isLink(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && st.st_mode & S_IFMT == S_IFLNK
+    }
+
+    /// The file a link leads to (through links to links). Any other URL comes back as it is, for one lstat.
+    package static func realFile(of url: URL) -> URL {
+        isLink(url) ? url.resolvingSymlinksInPath() : url
     }
 }
 

@@ -29,16 +29,22 @@ extension ViewerWindow {
         let index = item.listIndex
         let sourceID = view.sourceID
         let nav = navigation
+        // The last load was cancelled before it could take its hairline away.
+        if fullResHairlineShown { contentRoot.completeHairlineIndicator(); fullResHairlineShown = false }
         let hairline = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.fullResolutionHairlineDelay * 1e9))
             guard !Task.isCancelled, let self else { return }
             self.contentRoot.showHairlineIndicatorImmediately(predicted: 0.4)
             self.fullResHairlineShown = true
         }
+        fullResGeneration &+= 1
+        let generation = fullResGeneration
         fullResTask = Task { @MainActor [weak self] in
             defer {
                 hairline.cancel()
-                if let self {
+                // A cancelled load may end after the next photo's load began:
+                // the handle and the hairline are the newer load's then.
+                if let self, self.fullResGeneration == generation {
                     if self.fullResHairlineShown { self.contentRoot.completeHairlineIndicator() }
                     self.fullResHairlineShown = false
                     self.fullResTask = nil
@@ -55,7 +61,10 @@ extension ViewerWindow {
                 waits += 1
             }
             guard !Task.isCancelled, !self.didTearDown, self.displayedItem == item,
-                  !self.contentRoot.isEditModeActive, !view.isAtFit else { return }
+                  !self.contentRoot.isEditModeActive, !view.isAtFit,
+                  // It moved away meanwhile: the large picture may be of another photo.
+                  !OrientationWrites.hasLeft(item.group.primary, since: self.contentRoot.pictureReadAt.moment) else { return }
+            self.contentRoot.largeReadAt = entry.readAt
             view.swapInFullResolution(entry.image, prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
                                       sourceID: sourceID)
             // Re-check the Edit state. Edit does not wait for the full photo:

@@ -37,7 +37,7 @@ final class PersistenceBanner: NSStackView {
                 guard !Task.isCancelled, let self else { return }
                 self.refresh(); self.onRecovered?()
                 NotificationCenter.default.post(name: Notification.Name("shrike.metadataPersistenceChanged"), object: nil)
-                Culling.announce("Ratings storage restored. \(recovered.metadataCount) photo records and \(recovered.recentFolderCount) recent folders restored.")
+                Culling.announce("Ratings storage restored. \(recovered.metadataCount) photo records restored.")
             } catch { if !Task.isCancelled { self?.showError(error.localizedDescription) } }
             self?.retry.title = "Retry"; self?.retry.isEnabled = true; self?.task = nil
         }

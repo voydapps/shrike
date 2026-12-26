@@ -20,7 +20,7 @@ final class PrintWaitTests: XCTestCase {
         XCTAssertEqual(PrintWait.decide(elapsed: .seconds(2), sinceProgress: .seconds(2), done: 3, total: 12, sheetShown: true, cancelled: false), .wait)
     }
 
-    func testCancelWinsAndTimeoutPrintsTheRest() {
+    func testCancelWinsAndTimeoutEndsTheWait() {
         XCTAssertEqual(PrintWait.decide(elapsed: .seconds(2), sinceProgress: .seconds(2), done: 3, total: 12, sheetShown: true, cancelled: true), .cancel)
         XCTAssertEqual(PrintWait.decide(elapsed: .seconds(60), sinceProgress: .seconds(60), done: 11, total: 12, sheetShown: true, cancelled: false), .timedOut)
     }
@@ -46,27 +46,16 @@ final class PrintWaitTests: XCTestCase {
         XCTAssertEqual(PrintWait.title, "Getting photos ready")
         XCTAssertEqual(PrintWait.progress(done: 3, total: 12), "3 of 12 photos")
         XCTAssertEqual(PrintWait.progress(done: 0, total: 1), "0 of 1 photo")
-        XCTAssertNil(PrintWait.notLoadedLine(0))
-        XCTAssertEqual(PrintWait.notLoadedLine(1), "1 photo couldn't be loaded.")
-        XCTAssertEqual(PrintWait.notLoadedLine(2), "2 photos couldn't be loaded.")
-    }
-
-    /// The real wait: an unreadable file is done (failed) at once, so the
-    /// panel would open without waiting and the page prints as a frame.
-    @MainActor
-    func testPrepareFinishesWithAnUnreadablePhotoAndCountsIt() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("print-wait-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let broken = dir.appendingPathComponent("broken.jpg")
-        try Data("not a jpeg".utf8).write(to: broken)
-        let controller = PrintController(pages: [PrintPage.read(broken)], printInfo: NSPrintInfo())
-        controller.decodeAll()
-        let ready = await controller.prepare(on: nil)
-        XCTAssertTrue(ready)
-        XCTAssertEqual(controller.notLoadedCount, 1)
-        XCTAssertEqual(PrintWait.notLoadedLine(controller.notLoadedCount), "1 photo couldn't be loaded.")
-        controller.finish()
+        XCTAssertNil(PrintWait.notPrintedLine(0))
+        XCTAssertEqual(PrintWait.notPrintedLine(1), "1 photo couldn't be printed.")
+        let one = PrintWait.unreadable(["a.jpg"], total: 5)
+        XCTAssertEqual(one.message, "“a.jpg” can't be read.")
+        XCTAssertEqual(one.information, "It can't be printed.")
+        let many = PrintWait.unreadable((1...12).map { "\($0).jpg" }, total: 30)
+        XCTAssertEqual(many.message, "12 of 30 photos can't be read.")
+        XCTAssertTrue(many.information.contains("“10.jpg” and 2 more. They can't be printed."), many.information)
+        XCTAssertTrue(PrintWait.unreadable(["a.jpg"], total: 1).information.hasSuffix("Nothing is printed."))
+        XCTAssertTrue(PrintWait.stopped(.noRoom, photos: 3).information.contains("free space"))
     }
 
     /// The loading sheet: the alert's empty informative text is not a VoiceOver stop; the count line stays.

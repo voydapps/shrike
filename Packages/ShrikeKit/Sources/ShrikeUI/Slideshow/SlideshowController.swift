@@ -669,11 +669,13 @@ final class SlideshowControlBar: HUDSurfaceView {
         }
     }
 
+#if DEBUG
     var buttonWidthsForTesting: [CGFloat] {
         (barStack?.arrangedSubviews ?? []).compactMap { view in
             (view as? NSButton)?.constraints.first { $0.firstAttribute == .width }?.constant
         }
     }
+#endif
 
     private static func button(_ symbol: String, _ label: String) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)!

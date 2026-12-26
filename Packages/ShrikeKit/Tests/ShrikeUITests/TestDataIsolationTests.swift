@@ -70,13 +70,12 @@ final class TestDataIsolationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: db.path),
                       "makeDefault() did not open its DB at \(db.path)")
 
-        // A recent folder written through the default services lands in
-        // the test DB (read back through a second store on the same file).
-        let marker = URL(fileURLWithPath: "/shrike-isolation-marker-\(UUID().uuidString)",
-                         isDirectory: true)
-        try await services.metadataStore.addRecentFolder(marker)
+        // A rating written through the default services lands in the test DB
+        // (read back through a second store on the same file).
+        let marker = URL(fileURLWithPath: "/shrike-isolation-marker-\(UUID().uuidString).jpg")
+        try await services.metadataStore.setRating(3, for: marker)
         let reopened = try MetadataStore(databaseURL: db)
-        let recents = try await reopened.recentFolders(limit: 1000)
-        XCTAssertTrue(recents.contains { $0.path == marker.path })
+        let stored = try await reopened.rating(for: marker)
+        XCTAssertEqual(stored, 3)
     }
 }

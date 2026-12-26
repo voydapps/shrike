@@ -18,7 +18,7 @@ import ShrikeEdit
 import ShrikeIO
 
 /// One queue row (the counter follows the queue order).
-public struct BatchQueueItem: Identifiable, Hashable, Sendable {
+public struct BatchQueueItem: Identifiable, Equatable, Sendable {
     public let group: ImageGroup
     public var id: URL { group.primary }
     public var name: String { group.primary.lastPathComponent }
@@ -87,7 +87,7 @@ public final class BatchModel: ObservableObject {
     public enum Phase: Equatable, Sendable { case form, running, done }
 
     /// One skipped item on the Done view.
-    public struct SkippedRow: Hashable, Sendable {
+    public struct SkippedRow: Equatable, Sendable {
         public let name: String
         public let reason: String
         public let source: URL
@@ -248,9 +248,6 @@ public final class BatchModel: ObservableObject {
             return false
         })
     }
-
-    /// The footer validation line is an error (red), not a hint.
-    public var validationIsError: Bool { templateError != nil }
 
     /// Where each template message goes:
     /// the name-problem text sits directly under the template field and the field
@@ -546,9 +543,9 @@ public final class BatchModel: ObservableObject {
     /// Drag to reorder (the order is the counter order).
     public func move(from source: IndexSet, to destination: Int) {
         guard !reviewingRemaining, !isConfirming else { return }
-        let moving = source.sorted().map { queue[$0] }
+        let moving = source.map { queue[$0] }   // in order already
         var rest = queue
-        for index in source.sorted(by: >) { rest.remove(at: index) }
+        for index in source.coldSorted(by: >) { rest.remove(at: index) }
         let insertAt = destination - source.filter { $0 < destination }.count
         rest.insert(contentsOf: moving, at: max(0, min(insertAt, rest.count)))
         guard rest != queue else { return }
@@ -783,7 +780,7 @@ public final class BatchModel: ObservableObject {
             self.replacedOutsidePaths = others
             self.previewConflictPolicy = plan.onConflict
             self.moreCount = max(0, plan.items.count - Self.previewLimit)
-            self.validationMessage = evaluated.validation?.message
+            self.validationMessage = evaluated.validation?.message ?? evaluated.tooLargeLine
             self.isPreviewCurrent = true
             if let pending = self.pendingRun {
                 self.pendingRun = nil
@@ -842,13 +839,16 @@ public final class BatchModel: ObservableObject {
         let analysis: BatchRunner.Analysis
         let validation: BatchValidationError?
         let disclosures: [String]
+        /// Photos the Resize would make too large: the run does not start.
+        var tooLargeLine: String?
     }
 
     /// One pass off the main thread; every header is read once.
     @concurrent
     nonisolated static func evaluate(_ plan: BatchPlan, runner: BatchRunner, limit: Int) async -> Evaluation {
-        let analysis = runner.analyze(plan, limit: limit)
+        let analysis = await runner.analyze(plan, limit: limit)
         var disclosures = Set<String>()
+        var tooLarge: [String] = []
         if plan.convert != nil || plan.resize != nil || !(plan.recipe?.isEmpty ?? true) {
             for group in plan.items {
                 if Task.isCancelled { break }
@@ -856,8 +856,11 @@ public final class BatchModel: ObservableObject {
                 if analysis.skippedUnreadable.contains(group.primary) { continue }
                 var ops = plan.recipe ?? []
                 if let rotate = plan.rotate, rotate % 4 != 0 { ops.append(.rotate90(quarters: rotate)) }
-                if let resize = plan.resize, let size = analysis.sizes[group.primary] {
+                if let resize = plan.resize, var size = analysis.sizes[group.primary] {
+                    // The run turns first.
+                    if (plan.rotate ?? 0) % 2 != 0 { size = CGSize(width: size.height, height: size.width) }
                     let target = resize.targetSize(for: size)
+                    if ResizeLimit.isExceeded(target, source: size) { tooLarge.append(group.displayName) }
                     ops.append(.resize(ResizeSpec(width: Int(target.width), height: Int(target.height), interpolation: .lanczos, preventUpscale: resize.dontEnlarge)))
                 }
                 let capability = ImageExporter.capability(for: group.primary, operations: ops, format: plan.convert?.format)
@@ -865,7 +868,8 @@ public final class BatchModel: ObservableObject {
                    includesDisclosure(disclosure, output: plan.output) { disclosures.insert(disclosure) }
             }
         }
-        return Evaluation(analysis: analysis, validation: plan.validationError, disclosures: disclosures.sorted())
+        return Evaluation(analysis: analysis, validation: plan.validationError, disclosures: disclosures.coldSorted(),
+                          tooLargeLine: ResizeLimit.batchLine(tooLarge))
     }
 
     /// The "could not be verified … keep the original unchanged" notice is
@@ -876,9 +880,10 @@ public final class BatchModel: ObservableObject {
         return text != EditSaveCapability.unverifiedPrecision
     }
 
+#if DEBUG
     /// Waits for the pending preview (tests).
     func waitForPreview() async { await previewTask?.value }
-    func waitForSizes() async { await sizeTask?.value }
+#endif
 
     // MARK: Presets
 
@@ -1245,8 +1250,10 @@ public final class BatchModel: ObservableObject {
     }()
     #endif
 
+#if DEBUG
     /// Waits for the run to end (tests, and a Stop from the close alert).
     public func waitForRun() async { await runTask?.value }
+#endif
 
     /// The plan's photos in order, and the ones that have finished (workers
     /// finish out of order, so the runner's "item that just finished" is not
@@ -1288,6 +1295,7 @@ public final class BatchModel: ObservableObject {
             return
         }
         result = final
+        SwappedPhotos.announce(final)
         isUndone = false
         summary = Self.summary(final, verb: Self.verb(for: plan), announcedSkips: announcedUnreadable)
         if let line = ConfirmCopy.otherFilesWereReplaced(final.replacedVictims.count) {
@@ -1312,7 +1320,7 @@ public final class BatchModel: ObservableObject {
             case .failed(let error):
                 let phases = item.completedPhases.map { $0 == .rotate ? "Rotated" : ($0 == .rename ? "Renamed" : "Exported") }.joined(separator: "; ")
                 let prefix = phases.isEmpty ? "" : phases + "; "
-                return SkippedRow(name: item.source.primary.lastPathComponent, reason: prefix + (item.failurePhase?.rawValue ?? "write") + " failed: " + error.localizedDescription, source: item.source.primary)
+                return SkippedRow(name: item.source.primary.lastPathComponent, reason: prefix + (item.failurePhase?.rawValue ?? "write") + " failed: " + ErrorReason.line(error), source: item.source.primary)
             }
         }
         // The result lists rows in finish order; show them in queue order.
@@ -1326,7 +1334,7 @@ public final class BatchModel: ObservableObject {
     static func inQueueOrder(_ rows: [SkippedRow], plan: BatchPlan) -> [SkippedRow] {
         let position = Dictionary(plan.items.enumerated().map { ($0.element.primary, $0.offset) },
                                   uniquingKeysWith: { first, _ in first })
-        return rows.enumerated().sorted { a, b in
+        return rows.enumerated().coldSorted { a, b in
             let pa = position[a.element.source] ?? Int.max, pb = position[b.element.source] ?? Int.max
             return pa != pb ? pa < pb : a.offset < b.offset
         }.map(\.element)
@@ -1500,7 +1508,7 @@ public final class BatchModel: ObservableObject {
             case .skipped(let reason):
                 lines.append("\(name): \(reason.message)")
             case .failed(let error):
-                lines.append("\(name): \(item.completedPhases.map(\.rawValue).joined(separator: ", ")); \(item.failurePhase?.rawValue ?? "write") failed: \(error.localizedDescription); current: \(item.finalURL?.path ?? item.source.primary.path)")
+                lines.append("\(name): \(item.completedPhases.map(\.rawValue).joined(separator: ", ")); \(item.failurePhase?.rawValue ?? "write") failed: \(ErrorReason.line(error)); current: \(item.finalURL?.path ?? item.source.primary.path)")
             }
         }
         return lines.joined(separator: "\n")

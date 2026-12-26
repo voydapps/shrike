@@ -35,7 +35,7 @@ public enum Interpolation: String, Sendable, Codable {
 /// Coordinates are normalised rather than pixel-absolute so the same crop
 /// rect applied after a resize lands in the right place — the recipe is
 /// order-dependent.
-public struct CropRect: Sendable, Codable, Equatable, Hashable {
+public struct CropRect: Sendable, Equatable {
     public var originX: Double
     public var originY: Double
     public var width: Double
@@ -67,7 +67,7 @@ public struct CropRect: Sendable, Codable, Equatable, Hashable {
 }
 
 /// Target size + strategy for `EditOperation.resize`.
-public struct ResizeSpec: Sendable, Codable, Equatable, Hashable {
+public struct ResizeSpec: Sendable, Equatable {
     public var width: Int
     public var height: Int
     public var interpolation: Interpolation
@@ -89,7 +89,7 @@ public struct ResizeSpec: Sendable, Codable, Equatable, Hashable {
 /// reserved as `Double?` so they can be filled in later without a recipe-data
 /// migration. `nil` means "not applied" — the renderer
 /// treats nil fields as identity.
-public struct ColorAdjustParams: Sendable, Codable, Equatable, Hashable {
+public struct ColorAdjustParams: Sendable, Equatable {
     public var brightness: Double
     public var contrast: Double
     public var saturation: Double
@@ -169,7 +169,8 @@ public struct ColorAdjustParams: Sendable, Codable, Equatable, Hashable {
 ///
 /// Every render path replays `EditRecipe.effectiveOperations(_:)`, never
 /// the raw list.
-public enum EditOperation: Sendable, Codable, Equatable, Hashable {
+/// `indirect`: a value is one reference instead of the largest case (Levels) copied in line.
+public indirect enum EditOperation: Sendable, Equatable {
     case crop(CropRect)
     /// Free rotate, degrees in `-45…+45`
     case rotate(degrees: Double)
@@ -194,6 +195,7 @@ public enum EditOperation: Sendable, Codable, Equatable, Hashable {
         }
     }
 
+#if DEBUG
     /// True for the ops that change the image's shape or size: `crop`,
     /// `rotate`, `rotate90`, `resize`. These replay in list order.
     public var isGeometry: Bool {
@@ -202,6 +204,7 @@ public enum EditOperation: Sendable, Codable, Equatable, Hashable {
         case .colorAdjust, .levels: return false
         }
     }
+#endif
 }
 
 // MARK: - EditRecipe
@@ -260,9 +263,11 @@ public actor EditRecipe {
     private var knownOwners: Set<GeometryOwner> = []
     private var undoHistory: [HistoryEntry] = []
     private var redoHistory: [HistoryEntry] = []
+#if DEBUG
     /// Legacy operation view of the redo stack. History depths also count
     /// replacements/removals whose replay list does not grow.
     public var undoneOperations: [EditOperation] { redoHistory.compactMap(\.operation) }
+#endif
     public var undoDepth: Int { undoHistory.count }
     public var redoDepth: Int { redoHistory.count }
 
@@ -400,6 +405,7 @@ public actor EditRecipe {
 
     public var isEmpty: Bool { operations.isEmpty }
 
+#if DEBUG
     /// True when the recipe has any pending state — either applied ops
     /// waiting to be saved OR an undo history that a save would clear.
     ///
@@ -408,6 +414,7 @@ public actor EditRecipe {
     public var isDirty: Bool {
         !operations.isEmpty || !undoHistory.isEmpty || !redoHistory.isEmpty
     }
+#endif
 
     /// Snapshot of the current ops list. Cheap copy (value type).
     public func snapshot() -> [EditOperation] {
@@ -529,3 +536,11 @@ extension EditRecipe {
         }
     }
 }
+
+#if DEBUG
+// Nothing in the app writes an edit to a file; tests do, to compare.
+extension CropRect: Codable {}
+extension ResizeSpec: Codable {}
+extension ColorAdjustParams: Codable {}
+extension EditOperation: Codable {}
+#endif

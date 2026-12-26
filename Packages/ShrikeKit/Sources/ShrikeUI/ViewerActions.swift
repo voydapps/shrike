@@ -174,7 +174,7 @@ public enum LevelsAutoKind: Sendable, Hashable {
 
 /// Lightweight snapshot of an `NSEvent` so test code can build events without
 /// constructing a real NSEvent (which requires a running event loop).
-public struct KeyEventSnapshot: Sendable, Hashable {
+public struct KeyEventSnapshot: Sendable, Equatable {
     public let key: String               // lowercased `KeyCharacters.key(of:)`
     public let modifiers: UInt           // NSEvent.ModifierFlags rawValue (stripped of deviceIndependent)
     public let isKeyUp: Bool
@@ -408,8 +408,10 @@ public final class NavTaskCoalescer {
         }
     }
 
+#if DEBUG
     /// Waiters not answered yet (tests).
     var idleWaiterCountForTesting: Int { idleWaiters.count }
+#endif
 
     private func resumeIdleWaiters() {
         let waiters = idleWaiters.values

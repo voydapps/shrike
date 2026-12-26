@@ -76,7 +76,7 @@ def publish(root, tag, run=None):
     run(['git', 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'])
     gate.assert_clean_release_inputs(run)
     if (data['release'] != 'passed' or [r['run'] for r in data['swiftpm']] != [1, 2, 3]
-            or any(r['status'] != 'passed' for r in data['swiftpm'])):
+            or any(r['status'] != 'passed' or r.get('commit') != sha for r in data['swiftpm'])):
         raise RuntimeError('three passing full tests and Release archive required')
     if (data.get('schema') != 1 or data.get('signature_policy') != 'ad-hoc; not notarized'
             or 'Signature=adhoc' not in data.get('signature', '')
@@ -106,7 +106,7 @@ def publish(root, tag, run=None):
                      'This app is ad-hoc signed and is not notarized. Read the first-launch '
                      'instructions inside the disk image or in the README.\n\n'
                      f'SHA-256 of Shrike.dmg: `{data["artifact_sha256"]}`\n\n'
-                     f'Exact source commit: `{sha}`. Three full SwiftPM runs and Release archive passed. '
+                     f'Exact source commit: `{sha}`. Three full SwiftPM runs on separate runners and the Release archive passed. '
                      'See Shrike.provenance.json for toolchain, signature, size and runtime limits.\n')
     repository = os.environ.get('GITHUB_REPOSITORY')
     require_no_existing_release(repository, tag, run)

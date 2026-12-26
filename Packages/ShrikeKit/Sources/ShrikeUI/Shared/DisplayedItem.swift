@@ -107,7 +107,7 @@ public struct GroupList: Sendable, Equatable {
     /// Re-inserts groups at their old indices (clamped), lowest first.
     public mutating func insert(_ entries: [RemovedGroup]) {
         guard !entries.isEmpty else { return }
-        for entry in entries.sorted(by: { $0.index < $1.index }) {
+        for entry in entries.coldSorted(by: { $0.index < $1.index }) {
             groups.insert(entry.group, at: min(max(0, entry.index), groups.count))
         }
         generation &+= 1

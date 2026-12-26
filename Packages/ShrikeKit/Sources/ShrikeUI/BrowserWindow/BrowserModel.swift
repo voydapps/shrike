@@ -18,7 +18,7 @@ import ShrikeIO
 /// One row / cell in the browser. Backed by a `FileImageSource` for decode
 /// but carries enough resource data to power sort, filter, list-mode columns,
 /// and the inspector without another disk round-trip.
-public struct BrowserItem: Sendable, Hashable, Identifiable {
+public struct BrowserItem: Sendable, Equatable, Identifiable {
     public let url: URL
     public let displayName: String
     public let fileSize: Int64
@@ -151,7 +151,7 @@ public enum BrowserSortDirection: String, Sendable, Hashable {
     case descending
 }
 
-public struct BrowserSort: Sendable, Hashable {
+public struct BrowserSort: Sendable, Equatable {
     public var key: BrowserSortKey
     public var direction: BrowserSortDirection
 
@@ -178,7 +178,7 @@ public struct BrowserSort: Sendable, Hashable {
 
 /// Aggregate filter state. `matches(_:)` is the single source of truth for
 /// inclusion in the visible item list. Composes with AND semantics.
-public struct BrowserFilter: Sendable, Hashable {
+public struct BrowserFilter: Sendable, Equatable {
     /// Rating floor. 0 disables the rating clause.
     public var minimumRating: Int
     /// If true, only flagged items pass.
@@ -370,7 +370,7 @@ public enum BrowserFilterKind: String, Sendable, Hashable, CaseIterable {
 
 /// Coarse file-format buckets we expose in the filter UI. The UT hierarchy
 /// is noisy; users think in these terms.
-public enum BrowserFormatBucket: String, Sendable, Hashable, CaseIterable, Codable {
+public enum BrowserFormatBucket: String, Sendable, Hashable, CaseIterable {
     case jpeg
     case heic
     case png
@@ -379,7 +379,6 @@ public enum BrowserFormatBucket: String, Sendable, Hashable, CaseIterable, Codab
     case webp
     case raw
     case psd
-    case pdf
     case other
 
     public static func bucket(for ut: UTType) -> BrowserFormatBucket {
@@ -391,7 +390,6 @@ public enum BrowserFormatBucket: String, Sendable, Hashable, CaseIterable, Codab
         if ut.conforms(to: .gif)   { return .gif }
         if ut.conforms(to: .webP)  { return .webp }
         if ut.conforms(to: .rawImage) { return .raw }
-        if ut.conforms(to: .pdf)   { return .pdf }
         // PSD has no canonical UTI constant; check the identifier directly.
         if ut.identifier == "com.adobe.photoshop-image" { return .psd }
         return .other
@@ -407,7 +405,6 @@ public enum BrowserFormatBucket: String, Sendable, Hashable, CaseIterable, Codab
         case .webp:  return "WebP"
         case .raw:   return "RAW"
         case .psd:   return "PSD"
-        case .pdf:   return "PDF"
         case .other: return "Other"
         }
     }
@@ -573,7 +570,7 @@ public enum BrowserPipeline {
                 return name
             }
             let ranks = Dictionary(uniqueKeysWithValues: Set(kinds)
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                .coldSorted { $0.localizedStandardCompare($1) == .orderedAscending }
                 .enumerated().map { ($1, Double($0)) })
             return kinds.map { ranks[$0] }
         case .dimensions:
@@ -591,7 +588,7 @@ public enum BrowserPipeline {
 /// Lightweight snapshot passed from `FolderTreeViewController` to the content
 /// pane. Not strictly necessary today but keeps the API forward-compatible
 /// for search scopes / smart folders / multi-root bookmarks.
-public struct FolderSelection: Sendable, Hashable {
+public struct FolderSelection: Sendable, Equatable {
     public let url: URL
     public let displayName: String
 

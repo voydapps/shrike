@@ -89,7 +89,9 @@ public actor ThumbnailCache {
         var beforeTombstoneDelete: (@Sendable () -> Void)? = nil
     }
     private var testHooks = TestHooks()
+#if DEBUG
     func setHooksForTesting(_ hooks: TestHooks) { testHooks = hooks }
+#endif
 
     /// Default memory budget. Bounded by bytes, not count: each cached
     /// CGImage can pin IOSurfaces downstream and the system pool is finite
@@ -225,7 +227,9 @@ public actor ThumbnailCache {
     /// would linger until its next wake-up.
     deinit { evictionTicker?.cancel() }
 
+#if DEBUG
     var evictionTickerForTesting: Task<Void, Never>? { evictionTicker }
+#endif
 
     // MARK: - Decode slot semaphore
 
@@ -262,15 +266,20 @@ public actor ThumbnailCache {
         return best
     }
 
+#if DEBUG
     /// Test seam — observe current decode-slot occupancy.
     internal func activeDecodeSlotsForTesting() -> Int { activeDecodes }
     internal func decodeWaiterCountForTesting() -> Int { decodeWaiters.count }
     internal var maxConcurrentDecodesForTesting: Int { maxConcurrentDecodes }
     internal func jobCountForTesting() -> Int { jobs.count }
+    internal func hasJobForTesting(for source: any ImageSource, maxPixelSize: Int) -> Bool {
+        jobs[Self.cacheKey(for: source, maxPixelSize: maxPixelSize)] != nil
+    }
     internal func interestForTesting(for source: any ImageSource, maxPixelSize: Int) -> Int {
         jobs[Self.cacheKey(for: source, maxPixelSize: maxPixelSize)]?.interest ?? 0
     }
     internal func doomedJobCountForTesting() -> Int { jobs.values.filter(\.discardResult).count }
+#endif
 
     // MARK: - Public API
 
@@ -370,6 +379,7 @@ public actor ThumbnailCache {
         for waiter in decodeWaiters where waiter.priority <= priority { drop(key: waiter.key) }
     }
 
+#if DEBUG
     /// Moves a queued thumbnail to another lane (a prefetched cell became
     /// visible, or a visible one left the screen but may come back).
     public func setPriority(_ priority: ThumbnailPriority, for source: any ImageSource, maxPixelSize: Int) {
@@ -381,12 +391,15 @@ public actor ThumbnailCache {
             decodeWaiters[i].priority = priority
         }
     }
+#endif
 
+#if DEBUG
     /// Waits until every HEIC write queued so far is on disk (tests, and
     /// before "Reveal cache in Finder").
     public func waitForPendingDiskWrites() async {
         await disk.waitUntilIdle()
     }
+#endif
 
     // MARK: - Jobs
 
@@ -429,7 +442,21 @@ public actor ThumbnailCache {
         maxPixelSize: Int, diskFile: URL
     ) async throws -> CGImage {
         guard let cache else { throw CancellationError() }
-        let work = try await cache.reserveWork(for: key, jobID: jobID, size: maxPixelSize)
+        // A thumbnail already on disk is only read, whatever the photo's size.
+        // JPEG and other formats that decode small skip this step entirely.
+        var fullDecode = 0
+        if let file = source as? FileImageSource, mayDecodeInFull(file.url) {
+            fullDecode = try await ThumbnailBlockingIO.run {
+                FileManager.default.fileExists(atPath: diskFile.path) ? 0 : fullDecodeBytes(of: file.url)
+            }
+        }
+        let work: ImageWorkReservation
+        do {
+            work = try await cache.reserveWork(for: key, jobID: jobID, size: maxPixelSize, fullDecode: fullDecode)
+        } catch {
+            await cache.finishCancelled(key: key, jobID: jobID)
+            throw error
+        }
         defer { withExtendedLifetime(work) {} }
         guard await cache.acquireSlot(for: key, jobID: jobID) else {
             await cache.finishCancelled(key: key, jobID: jobID)
@@ -550,9 +577,12 @@ public actor ThumbnailCache {
         memory.removeAll()
     }
 
+#if DEBUG
     /// Bytes the in-memory tier holds right now (tests, diagnostics).
     public func memoryResidentBytes() -> Int { memory.totalBytes }
+#endif
 
+#if DEBUG
     public func statistics() -> ThumbStats {
         let delta = disk.changedBytes
         diskEstimate = max(0, diskEstimate + delta - diskEstimateDelta)
@@ -566,6 +596,7 @@ public actor ThumbnailCache {
             diskBytesAreApproximate: diskEstimateWrites != disk.acceptedWrites
         )
     }
+#endif
 
     /// Sum of on-disk cache bytes under `diskRoot`. Walks the directory once
     /// via `FileManager.enumerator`. Intentionally uncached — callers are
@@ -580,10 +611,12 @@ public actor ThumbnailCache {
         return bytes
     }
 
+#if DEBUG
     /// Directory the cache writes to. Exposed so the Preferences window can
     /// offer "Reveal in Finder" without duplicating the path-construction
     /// logic.
     public var diskDirectory: URL { diskRoot }
+#endif
 
     /// Recursively delete every file under `diskRoot`, then re-create the
     /// empty root. Also wipes the in-memory tier so the next request rebuilds
@@ -613,13 +646,73 @@ public actor ThumbnailCache {
 
     private func diskReadsAvailable() -> Bool { disk.isAvailable }
     private func beforeDiskRead(_ url: URL) async throws { try await testHooks.beforeDiskRead?(url) }
-    private func reserveWork(for key: String, jobID: UUID, size: Int) async throws -> ImageWorkReservation {
+    private static func mayDecodeInFull(_ url: URL) -> Bool {
+        let format = ImageFormat(url: url)
+        return format == .gif || format == .webp || format == .png
+    }
+
+    /// What ImageIO holds while it makes a thumbnail of a file it has to
+    /// decode in full, else 0. Measured at 108 megapixels: GIF, WebP and
+    /// interlaced PNG took 4 to 8 bytes per pixel; JPEG, HEIC, plain PNG and
+    /// TIFF stayed small. Only the first three cost a look at the header.
+    static func fullDecodeBytes(of url: URL) -> Int {
+        let format = ImageFormat(url: url)
+        // Opening a file that is only in iCloud would download it.
+        guard mayDecodeInFull(url), FileNow(url)?.isRemote == false,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return 0 }
+        var perPixel = 8
+        if format == .png {
+            let png = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+            guard png?[kCGImagePropertyPNGInterlaceType] as? Int == 1 else { return 0 }
+            perPixel = 4
+        }
+        let (pixels, a) = width.multipliedReportingOverflow(by: height)
+        let (bytes, b) = pixels.multipliedReportingOverflow(by: perPixel)
+        return a || b ? .max : bytes
+    }
+
+    private func reserveWork(for key: String, jobID: UUID, size: Int, fullDecode: Int) async throws -> ImageWorkReservation {
         guard let job = jobs[key], job.id == jobID else { throw CancellationError() }
-        let estimate = try ImageWorkingSetEstimate(width: size, height: size).totalBytes
+        let small = try ImageWorkingSetEstimate(width: size, height: size).totalBytes
+        // Capped at half of what may be used now (less when the Mac is short of
+        // memory): at most two huge decodes run together, and a photo bigger
+        // than the budget still gets its turn.
+        func capped() -> Int { max(small, min(fullDecode, resources.snapshot().effectiveTarget / 2)) }
         let demand = job.resourceDemand
         try await testHooks.beforeResourceReservation?()
-        return try await resources.reserve(bytes: estimate, owner: resourceOwner, category: .thumbnail,
-                                           requestID: jobID, demand: demand)
+        func queued(_ bytes: Int) async throws -> ImageWorkReservation {
+            try await resources.reserve(bytes: bytes, owner: resourceOwner, category: .thumbnail,
+                                        requestID: jobID, demand: demand)
+        }
+        // A request that does not fit and waits in the budget's queue holds up
+        // every smaller one behind it and the viewer's look-ahead. So one that
+        // waits for memory, not for a free slot, asks again from outside.
+        let start = ContinuousClock.now
+        while capped() > small {
+            let bytes = capped(), now = resources.snapshot()
+            let fits = now.aggregateChargedBytes <= now.effectiveTarget - bytes
+            let onScreen = job.priority == .visible
+            // On screen it always gets its turn: after two seconds in the queue,
+            // which then stays closed only until the running work has ended.
+            if onScreen ? fits || start.duration(to: .now) > .seconds(2) : fits && bytes <= now.effectiveTarget / 16 {
+                return try await queued(bytes)
+            }
+            let wanted = onScreen || job.interest > 0
+            let priority: ImageWorkPriority = onScreen ? .visible : job.priority == .nearby ? .nearby : .speculative
+            if let work = resources.tryReserve(bytes: bytes, owner: resourceOwner, category: .thumbnail,
+                                               priority: priority, policy: wanted ? .oneOversizedOperation : .bounded) {
+                return work
+            }
+            // Nobody waits for it: skip it. It is made when it comes on screen.
+            // Out of the list first, so that a later request does not join it.
+            if !wanted, !fits { jobs[key] = nil; throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(50))
+            guard jobs[key]?.id == jobID else { throw CancellationError() }
+        }
+        return try await queued(small)
     }
     private func observeResourcePressure() {
         guard pressureObservation == nil else { return }
@@ -638,6 +731,7 @@ public actor ThumbnailCache {
         }
         cancelQueued(atOrBelow: .prefetch)
     }
+#if DEBUG
     private func reconcileStatisticsIfNeeded() {
         guard !statisticsScanRunning, diskEstimateWrites != disk.acceptedWrites else { return }
         statisticsScanRunning = true
@@ -648,14 +742,17 @@ public actor ThumbnailCache {
         }
     }
     private func statisticsScanFinished() { statisticsScanRunning = false }
+#endif
 
     // MARK: - Keying
 
+#if DEBUG
     /// Public for testability — returns the on-disk file path a given
     /// `(source, maxPixelSize)` pair would land at.
     public func diskFileURL(for source: any ImageSource, maxPixelSize: Int) async throws -> URL {
         diskURL(for: Self.cacheKey(for: source, maxPixelSize: maxPixelSize))
     }
+#endif
 
     /// "<12 hex of SHA256(path)><12 hex of SHA256(path || mtime || size)>_<maxPixelSize>".
     /// The path hash comes first, so every size and every version of one
@@ -754,8 +851,10 @@ public actor ThumbnailCache {
         }.value
     }
 
+#if DEBUG
     /// Current disk ceiling in bytes.
     public var diskCeiling: Int64 { diskCeilingBytes }
+#endif
 
     internal static func contentHash(for source: any ImageSource) -> String {
         // Best-effort — sources without a URL-like identifier still get a
@@ -877,11 +976,13 @@ public actor ThumbnailCache {
 
     private func trimFinished() { trimRunning = false }
 
+#if DEBUG
     /// Exposed for tests.
     public func runEvictionNow() async {
         lastEviction = Date()
         await setDiskCeiling(bytes: diskCeilingBytes)
     }
+#endif
 
     /// Deletes the oldest files under `root` until it holds ≤ `ceiling`.
     private nonisolated static func trimDisk(root diskRoot: URL, ceiling diskCeilingBytes: Int64,
@@ -909,7 +1010,7 @@ public actor ThumbnailCache {
         guard total > diskCeilingBytes else { return }
 
         // Oldest first.
-        entries.sort { $0.mtime < $1.mtime }
+        entries = entries.coldSorted { $0.mtime < $1.mtime }
         for entry in entries {
             if total <= diskCeilingBytes { break }
             if disk.removeFile(entry.url, token: token) {
