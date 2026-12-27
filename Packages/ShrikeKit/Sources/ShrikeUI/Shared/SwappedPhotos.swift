@@ -50,8 +50,9 @@ enum SwappedPhotos {
 enum SeenPhoto {
     /// Turns still on their way are written first: they are Shrike's own
     /// change, not another photo.
-    @MainActor static func stamps(of groups: [ImageGroup]) async -> [PhotoStamp] {
+    /// `files`: the photos' own files, from `OrientationWrites.checkSeen`.
+    @MainActor static func stamps(of groups: [ImageGroup], _ files: [URL: FileStamp]) async -> [PhotoStamp] {
         await OrientationWrites.finishTurns(of: groups.map(\.primary)).value
-        return await Task.detached(priority: .userInitiated) { groups.map { PhotoStamp(of: $0) } }.value
+        return await Task.detached(priority: .userInitiated) { groups.map { PhotoStamp(of: $0, checked: files[$0.primary]) } }.value
     }
 }

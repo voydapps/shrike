@@ -484,7 +484,8 @@ final class EditTransitionTests: XCTestCase {
         viewer.alphaValue = 0; viewer.ignoresMouseEvents = true
         viewer.makeKeyAndOrderFront(nil); viewer.setContentSize(NSSize(width: 1000, height: 700))
         do {
-            try await until { viewer.canPerform(.editImage) && viewer.displayedItem?.group.primary == urls[0] }
+            // With the size: an edit that begins earlier drops that read.
+            try await until { viewer.canPerform(.editImage) && viewer.displayedItem?.group.primary == urls[0] && viewer.headerPixelSizes[urls[0]] != nil }
             viewer.enterEditMode(landOn: .crop); await viewer.waitForEditLoad()
             XCTAssertTrue(viewer.contentRootForTesting.editModeController.isActive)
             return (viewer, urls)

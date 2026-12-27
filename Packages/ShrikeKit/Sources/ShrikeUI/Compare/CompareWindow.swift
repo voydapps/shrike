@@ -1018,21 +1018,21 @@ extension CompareWindow {
         guard list.indices.contains(index) else { return }
         let group = list[index]
         let place = panes.firstIndex { $0.index == index }.map { CompareTrashPlace(pane: panes[$0], slot: $0, wasReference: panes[$0] === referencePane, referenceGeneration: referenceGeneration) }
-        let seen = (place?.pane).map { OrientationWrites.Seen($0.readAt) }
+        let seen = OrientationWrites.Seen(place?.pane?.readAt ?? .now)
         removeFromList(at: index)   // writes the pane's waiting turn
         let ops = fileOps, store = services.backupStore, folder = folderGeneration
         let removed = RemovedGroup(index: index, group: group)
         trashChain = OrientationWrites.fileWork(.trash, [group.primary], after: trashChain) { [weak self] entry in
+            let file = await OrientationWrites.checkSeen([group.primary], [seen], in: entry, store)
             do {
-                if let seen { try await OrientationWrites.checkSeen(group.primary, seen, in: entry, store) }
-                let receipt = try await SlowWork.watch("Moving “\(FileNameFit.short(group.displayName))” to the Trash", on: self?.toastHost) { try await ops.trash([group]) }
+                let receipt = try await SlowWork.watch("Moving “\(FileNameFit.short(group.displayName))” to the Trash", on: self?.toastHost) { try await ops.trash([group], asSeen: file) }
                 await entry.trashed(receipt)
                 entry.end()   // a question may follow
                 if let failure = receipt.failures.first { throw failure.error }
                 if let self, self.folderGeneration == folder { self.didTrash(receipt, removed: removed, place: place) }
             } catch {
                 entry.end()
-                await self?.trashFailed(removed, place: place, error: error, isListed: self?.folderGeneration == folder)
+                await self?.trashFailed(removed, file, place: place, error: error, isListed: self?.folderGeneration == folder)
             }
         }
     }
@@ -1079,11 +1079,16 @@ extension CompareWindow {
     }
 
     /// `isListed`: the window still has the folder of the photo.
-    private func trashFailed(_ removed: RemovedGroup, place: CompareTrashPlace?, error: any Error, isListed: Bool) async {
+    private func trashFailed(_ removed: RemovedGroup, _ file: [URL: FileStamp], place: CompareTrashPlace?, error: any Error, isListed: Bool) async {
+        var error = error
+        // The question is about the photo that was shown, not one that arrived just before it.
+        var seen: [PhotoStamp] = []
+        if isListed, case .noTrash? = error as? FileOpsError {
+            seen = await SeenPhoto.stamps(of: [removed.group], file)
+            if seen[0].isAnother { error = FileOpsError.changed(removed.group.primary) }
+        }
         if isListed, case .noTrash? = error as? FileOpsError {
             let copy = FileActionCopy.noTrashDelete([removed.group])
-            // Only the photo the question is about.
-            let seen = await SeenPhoto.stamps(of: [removed.group])
             let message = copy.message
             let choice: Int?
             if let responder = alertResponderForTesting {
@@ -1152,7 +1157,7 @@ extension CompareWindow {
             guard let self else { return }
             do {
                 let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self.toastHost) { try await ops.restore(receipt) }
-                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                await entry.cameBack(result)
                 entry.end()
                 guard let restored = result.groups.first else {
                     self.toast(ToastContent(FileActionCopy.noLongerInTrash(name), kind: .error))

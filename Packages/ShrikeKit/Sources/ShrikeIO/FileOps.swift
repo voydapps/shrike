@@ -100,6 +100,9 @@ public indirect enum FileOpsError: Error, Sendable, Equatable {
     /// of it, and none could be made. `noRoom`: the startup disk is too full.
     case keptWithoutSafetyCopy([URL], noRoom: Bool)
 
+    /// Another photo has the name of the one that was meant.
+    package static func changed(_ url: URL) -> FileOpsError { .io(url, reason: "It was moved or changed meanwhile.") }
+
     /// The file or folder the error is about.
     public var url: URL {
         switch self {
@@ -326,6 +329,11 @@ public struct TrashReceipt: Sendable, Equatable {
 
     /// Groups that did go to the Trash.
     public var trashedGroups: [ImageGroup] { items.map(\.group) }
+
+    package func orError() throws(FileOpsError) -> TrashReceipt {
+        if items.isEmpty, let first = failures.first { throw first.error }
+        return self
+    }
 }
 
 /// What `restore` put back.
@@ -366,6 +374,8 @@ public struct ReplacedFile: Sendable, Equatable {
     var stamp: FileStamp? = nil
     /// Its rating and flag then, for a file that did not go to the Trash (there they follow the file).
     var stars: FileRecord? = nil
+    /// Right after the new photo got the name: whoever read the name later has read the new one. Nil: none came.
+    public internal(set) var landedAt: ReadMoment?
 }
 
 /// What a copy or move did, for Undo.
@@ -396,10 +406,22 @@ public struct FileStamp: Sendable, Hashable {
 /// it on with the answer: `FileOps.deleteImmediately(_:asSeen:)`. One `lstat` per file.
 public struct PhotoStamp: Sendable, Equatable {
     let files: [URL: FileStamp]
+    /// Another photo has the name of the one that was checked: there is nothing to ask.
+    package let isAnother: Bool
 
     public init(of group: ImageGroup) {
         var files: [URL: FileStamp] = [:]
         for url in group.allURLs { files[url] = FileStamp(of: url) }
+        self.files = files
+        isAnother = false
+    }
+
+    /// `checked`: the photo's own file, that was checked before. Nil: there was none, or not the right one.
+    /// What has the name now is not part of the question then.
+    package init(of group: ImageGroup, checked: FileStamp?) {
+        var files = Self(of: group).files
+        isAnother = files[group.primary].map { $0 != checked } ?? false
+        files[group.primary] = checked
         self.files = files
     }
 }
@@ -414,7 +436,8 @@ public struct FileOpReceipt: Sendable, Equatable {
         public let result: ImageGroup
         /// Destination files Replace removed to make room.
         public let replaced: [ReplacedFile]
-        /// What each copied file looked like when the copy finished (copy only).
+        /// What each new file looked like when the copy or move finished. After a move to another
+        /// disk also each old one, as it was copied: its date can be less exact there.
         public var stamps: [URL: FileStamp] = [:]
         /// Copies that came with the lock of their original. Any other lock is one the user put on.
         var locked: [URL] = []
@@ -730,27 +753,34 @@ public actor FileOps {
     /// Moves every file of each group to the Trash. Groups that fail stay
     /// put and are listed in `failures`. Throws only when no group could be
     /// trashed (so a one-item call gets a plain error, e.g. `.noTrash`).
-    public func trash(_ groups: [ImageGroup]) async throws -> TrashReceipt {
+    public func trash(_ groups: [ImageGroup], asSeen: [URL: FileStamp]? = nil) async throws -> TrashReceipt {
+        try await trashEach(groups, asSeen: asSeen).orError()
+    }
+
+    /// The same for a selection: also when none of them went, each has its own reason. `asSeen`: the
+    /// photos' own files as the user's window knows them. Any other file at a name stays there.
+    public func trashEach(_ groups: [ImageGroup], asSeen: [URL: FileStamp]? = nil) async -> TrashReceipt {
         let work = ActiveWork.shared.begin(kind: .transfer, detail: "Move to Trash")
         defer { ActiveWork.shared.end(work) }
         await FileWorkGate.shared.enter(.trash, at: groups.first?.primary)
         defer { FileWorkGate.shared.leave() }
-        return try await trashUnderGate(groups)
+        return await trashUnderGate(groups, asSeen: asSeen)
     }
 
-    package func trashUnderGate(_ groups: [ImageGroup]) async throws -> TrashReceipt {
+    package func trashUnderGate(_ groups: [ImageGroup], asSeen: [URL: FileStamp]? = nil) async -> TrashReceipt {
         var items: [TrashReceipt.Item] = []
         var failures: [FileOpFailure] = []
         let lost = LostBackups()
         for group in groups {
-            do {
+            do throws(FileOpsError) {
+                // Here, not before the gate: a Replace may just have left it.
+                if let asSeen, let now = FileStamp(of: group.primary), now != asSeen[group.primary] { throw .changed(group.primary) }
                 let files = try trashGroup(group)
                 items.append(.init(group: group, files: files))
             } catch {
                 failures.append(.init(group: group, error: error))
             }
         }
-        if items.isEmpty, let first = failures.first { throw first.error }
 
         for item in items {
             for file in item.files { await rekey(file.original, file.trashed, lost) }
@@ -1024,7 +1054,7 @@ public actor FileOps {
                 var staged = staged
                 await announce(staged)
                 try checkSources(&staged)
-                let landed = try land(.move, staged, keepingSources: !safety.isComplete)
+                let landed = try land(.move, &staged, keepingSources: !safety.isComplete)
                 try checkArrival(of: safety)
                 for m in landed.moves {
                     await rekey(m.from, m.to, lost)
@@ -1639,12 +1669,13 @@ public actor FileOps {
             var staged = staged
             await announce(staged)
             if kind == .move { try checkSources(&staged) }
-            let landed = try land(kind, staged, keepingSources: !safety.isComplete)
+            let landed = try land(kind, &staged, keepingSources: !safety.isComplete), landedAt = ReadMoment.now
             try checkArrival(of: safety)
             // The new photo is there: from now on the old one is an ordinary replaced photo.
             for file in replaced { if let aside = file.chainMovedTo { await backups?.startClock(chainAt: aside) } }
             // Rated while it was being replaced: that was the old photo, and Undo gives it back so.
             for i in replaced.indices {
+                replaced[i].landedAt = landedAt
                 await rateTrashed(replaced[i])
                 if let stars = replaced[i].stars { replaced[i].stars = await metadata?.withRatedMeanwhile(stars, at: replaced[i].original) }
             }
@@ -1658,7 +1689,12 @@ public actor FileOps {
             for file in replaced { await metadata?.replaceEnded(file.original) }     // also a RAW nothing came for
             let map = Dictionary(uniqueKeysWithValues: landed.moves.map { ($0.from, $0.to) })
             var item = FileOpReceipt.Item(source: group, result: Self.mapGroup(group) { map[$0] ?? $0 }, replaced: replaced)
-            if kind == .copy { for move in landed.moves { item.stamps[move.to] = FileStamp(of: move.to) } }
+            // As `land` saw them. By now another program can have put another photo there. The stars and the
+            // lock that came since change neither number, size nor date.
+            for file in staged {
+                item.stamps[file.from] = file.source
+                item.stamps[file.to] = file.placed?.stamp
+            }
             if kind == .copy { item.locked = staged.filter { $0.lock != 0 }.map(\.to) }
             item.keptSources = landed.kept
             item.isKeptForLackOfRoom = safety.problem == .noRoom && !landed.kept.isEmpty
@@ -2166,8 +2202,7 @@ public actor FileOps {
     /// whole group is there: deletes the sources of a move across volumes. All or nothing: on failure the
     /// files this call placed are taken back, and a file found at a final name is not touched. A source
     /// that changed after its copy is not removed, nor any after it: `kept`.
-    private func land(_ kind: FileOpReceipt.Kind, _ stagedFiles: [StagedFile], keepingSources: Bool = false) throws(FileOpsError) -> Landed {
-        var staged = stagedFiles
+    private func land(_ kind: FileOpReceipt.Kind, _ staged: inout [StagedFile], keepingSources: Bool = false) throws(FileOpsError) -> Landed {
         var landed = Landed(moves: staged.map { FileMove(from: $0.from, to: $0.to) })
         var current = staged[0]
         do {

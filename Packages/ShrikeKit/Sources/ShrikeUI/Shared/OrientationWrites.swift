@@ -32,9 +32,20 @@
 //  (`Seen`), against when the photo left (`Place`):
 //    * read before the work that moved it began: the picture is the photo
 //      that left, whatever has its name now, and it is followed;
-//    * read after the move was noted: it is what is at the name now;
+//    * read after the move was noted, or after a Replace had put the new one
+//      there: it is what is at the name now;
 //    * in between, or when a window knows only when it listed the folder:
-//      another file at the name is a doubt.
+//      another file at the name is a doubt. Not when an Undo has brought back
+//      the very file that a Replace took away before (`Place.earlier`).
+//  Who took it away can be another program, or a Replace that is not noted yet.
+//  So the size and date the window knows (a Browser: those of its list) must be
+//  those of the file, but for what Shrike itself did to them (`isAsSeen`): it wrote
+//  the photo, took it to a disk with less exact dates, or was the first to open it on
+//  a network disk. Each time it knows the file right before and after; "nearly the
+//  same date" never counts, and the disk's number only for ⌫ on a disk of this Mac
+//  (on a network disk it can belong to the name). The write and the Trash get the file
+//  that was looked at, and look again when they have the gate; so does the question
+//  of a disk without a Trash. After a refusal the window reads its photo or folder again.
 //  It is followed only to a file that is proven to be the same one
 //  (`FileStamp`, kept up to date when Shrike itself writes the photo). When in
 //  doubt the turn fails and says so.
@@ -98,8 +109,6 @@ enum OrientationWrites {
         let passed = Gate()
         fileprivate(set) var files: Task<Files, Never>!
         fileprivate var known: [String: String] = [:]
-        /// The names the photos of a turn have, and had before they were moved.
-        fileprivate var names: Set<String> = []
         /// When its own work on the files began.
         fileprivate var began = ReadMoment.now
         fileprivate var token: ActiveWork.Token?
@@ -131,6 +140,28 @@ enum OrientationWrites {
             for move in moves { went(move.from, to: move.to, move.to.flatMap { stamps[$0] }) }
         }
 
+        /// Photos of a Move, as they were right before and after it. A disk can keep
+        /// dates less exactly (FAT: 2 s); it is the same photo all the same.
+        func moved(_ items: [FileOpReceipt.Item]) {
+            for item in items {
+                let from = item.source.primary, to = item.result.primary
+                went(from, to: to, item.stamps[to])
+                remember([key(from)], item.stamps[from], item.stamps[to])
+            }
+        }
+
+        /// Photos that came back from the Trash. One that got another name ("b 2.jpg") left its
+        /// old one with the Delete, not now: a window can have read the next photo there since.
+        func cameBack(_ result: RestoreResult) async {
+            let old = places
+            await went(result.photos.map { ($0.source.primary, $0.now.primary) })
+            for key in Set(result.photos.map { key($0.source.primary) }) {
+                if let was = old[key], let now = places[key], was.stamp == now.stamp, was.stamp != nil {
+                    places[key] = Place(spot: now.spot, began: was.began, noted: was.noted, since: was.since, earlier: was.earlier)
+                }
+            }
+        }
+
         /// Photos that went to the Trash.
         func trashed(_ receipt: TrashReceipt) async {
             let items = receipt.items.map { item in
@@ -145,9 +176,13 @@ enum OrientationWrites {
         /// the old ones, and nobody waits for a Copy to end.
         func replaced(_ files: [ReplacedFile]) async {
             guard !files.isEmpty else { return }
+#if DEBUG
+            if let delay = OrientationWrites.noteDelayForTesting { try? await Task.sleep(for: delay) }
+#endif
             known.merge(await RealFile.keys(files.map(\.original))) { old, _ in old }
             let stamps = await RealFile.stamps(files.compactMap(\.trashed))
-            for file in files { went(file.original, to: nil, file.trashed.flatMap { stamps[$0] }) }
+            // Since the new one landed, not since this message about it came.
+            for file in files { note(key(file.original), .trash(file.trashed.flatMap { stamps[$0] }), began, file.landedAt) }
         }
 
         private func went(_ from: URL, to: URL?, _ stamp: FileStamp?) {
@@ -173,9 +208,9 @@ enum OrientationWrites {
 
     private enum Spot { case at(URL, String, FileStamp?), trash(FileStamp?) }
     /// The photo left somewhere between `began` and `noted`. `since`: another
-    /// photo had left the same name before; a picture read earlier is that one.
+    /// photo, `earlier`, had left the same name before; a picture read before that is that one.
     private struct Place {
-        var spot: Spot; let began, noted: ReadMoment; var since: ReadMoment?
+        var spot: Spot; let began, noted: ReadMoment; var since: ReadMoment?, earlier: FileStamp?
         var stamp: FileStamp? { switch spot { case .at(_, _, let stamp), .trash(let stamp): stamp } }
     }
 
@@ -191,7 +226,7 @@ enum OrientationWrites {
         /// The disk's number of the file; 0: not known.
         var number: UInt64 = 0
 
-        init(at: ReadMoment, isPicture: Bool) { self.at = at; self.isPicture = isPicture }
+        init(at: ReadMoment, isPicture: Bool, stamp: FileContentStamp? = nil) { self.at = at; self.isPicture = isPicture; self.stamp = stamp }
         init(_ picture: FileRead) { at = picture.moment; isPicture = true; stamp = picture.stamp; number = picture.number }
     }
 
@@ -202,44 +237,79 @@ enum OrientationWrites {
     /// burst on a camera card, can have the very same size and date.
     private static var ownTurns: [(names: Set<String>, before: FileContentStamp, after: FileContentStamp)] = []
 
-    /// The file at `url` still has the content of the picture, but for turns.
-    private static func isAsSeen(_ url: URL, _ key: String, _ seen: Seen) async -> Bool {
-        guard var stamp = seen.stamp, let now = await RealFile.read(url).stamp, stamp != now else { return true }
-        for turn in ownTurns where turn.before == stamp && turn.names.contains(key) {
+    private static func remember(_ names: Set<String>, _ before: FileStamp?, _ after: FileStamp?) {
+        guard let before, let after, before != after else { return }
+        takeOpened()
+        ownTurns.append((names, content(before), content(after)))
+    }
+
+    /// On a network disk the first opening of a photo can move its date (`NetworkDate`). When Shrike
+    /// opened it, a Browser that listed it before still means this photo. In the order it happened.
+    private static func takeOpened() {
+        // A window needs them until it reads again. More than any selection that is turned twice.
+        if ownTurns.count > 50_000 { ownTurns.removeFirst(25_000) }
+        for one in NetworkDate.takeMoved() { ownTurns.append(([one.key], one.before, one.after)) }
+    }
+
+    /// Shrike has written the photo that has one of `names`. `before`, `after`: right before and after
+    /// it, so that another program's file that came later is not taken for it.
+    private static func wrote(_ names: Set<String>, _ before: FileStamp?, _ after: FileStamp?) {
+        guard let before, let after else { return }
+        var names = names
+        // Its remembered places stay true. A window that knows it by an old name has seen it as it was before.
+        for (key, place) in places {
+            guard case .at(let url, let new, let stamp) = place.spot, stamp == before else { continue }
+            places[key]?.spot = .at(url, new, after)
+            names.insert(key)
+        }
+        remember(names, before, after)
+    }
+
+    /// `key`, and the names the photo has had since it left there.
+    private static func trail(_ key: String) -> Set<String> {
+        var all: Set = [key], at = key
+        for _ in 0..<8 { guard case .at(_, let next, _)? = places[at]?.spot else { break }; all.insert(next); at = next }
+        return all
+    }
+
+    /// `file`, now at `url`, has the content that was seen, but for what Shrike itself wrote.
+    private static func isAsSeen(_ url: URL, _ key: String, _ file: FileStamp, _ seen: Seen, _ store: BackupStore?) async -> Bool {
+        guard let first = seen.stamp else { return true }
+        let now = content(file)
+        var stamp = first
+        if stamp == now { return true }
+        let names = trail(key)
+        takeOpened()
+        for turn in ownTurns where turn.before == stamp && !turn.names.isDisjoint(with: names) {
             stamp = turn.after
             if stamp == now { return true }
         }
-        return false
+        // A Batch and its Undo tell nobody, but the backups say what the photo was before. That it has
+        // backups is not enough: so can another photo that was moved here.
+        guard let store, await store.chainStampMatches(chainAt: url, file: url) == true else { return false }
+        return await RealFile.stamps(store.records(for: url).map(\.backupURL)).values.contains { content($0) == first }
     }
 
-    /// After a write of Shrike that leaves the photo the same photo. `before`:
-    /// its stamp right before.
-    private static func turned(_ url: URL, _ names: Set<String>, from before: FileContentStamp?) async {
-        let after = await RealFile.read(url).stamp
-        guard let before, let after, before != after else { return }
-        if ownTurns.count > 500 { ownTurns = [] }   // a turn too much refused is no harm
-        ownTurns.append((names, before, after))
-    }
-
-    /// ⌫ is about the photo that is seen, not about the next one at its name. (When
-    /// nothing is there, the Trash says so itself.)
-    static func checkSeen(_ url: URL, _ seen: Seen, in entry: Entry, _ store: BackupStore?) async throws {
-        let key = entry.key(url)
-        if case .here(url) = await locate(url, key, seen: seen) {
-            if await isAsSeen(url, key, seen) { return }
-            // Another app changed its date or wrote into it: still the same file.
-            if seen.number != 0, await RealFile.read(url).number == seen.number { return }
-            // Written by a Batch, which tells no window. (This lets through another photo that
-            // Shrike wrote last, when it got the name without a report.)
-            if await store?.availability(for: url).latestDate != nil { return }
+    /// ⌫ is about the photos that are seen, not about the next ones at their names. Returns
+    /// the files that may go, for the Trash to look again when it has its turn. (When
+    /// nothing is there, it says so itself.)
+    static func checkSeen(_ urls: [URL], _ seen: [Seen], in entry: Entry, _ store: BackupStore?) async -> [URL: FileStamp] {
+        var files = await RealFile.stamps(urls)     // one trip to the disk for all
+        for (url, seen) in zip(urls, seen) {
+            let key = entry.key(url)
+            if let file = files[url], content(file) == seen.stamp, !((places[key]?.noted).map { $0 > seen.at } ?? false) { continue }
+            files[url] = nil
+            // The same number: another app changed its date or wrote into it.
+            if case .here(url, let file) = await locate(url, key, seen: seen),
+               seen.number != 0 && file.inode == seen.number ? true : await isAsSeen(url, key, file, seen, store) { files[url] = file }
         }
-        if await RealFile.exists(url) { throw changed(url) }
+        return files
     }
 
     /// `group` as it is now, when it is the photo that was at `old` and is at `new`; its
     /// RAW too, when that has the new name as well. Nil: it is another one.
     static func renamed(_ group: ImageGroup, _ old: URL, to new: URL, _ seen: Seen, in entry: Entry) async -> ImageGroup? {
-        guard seen.stamp != nil, await isAsSeen(new, entry.key(old), seen) else { return nil }
+        guard seen.stamp != nil, let file = await RealFile.stamps([new])[new], await isAsSeen(new, entry.key(old), file, seen, nil) else { return nil }
         if group.primary != old, await RealFile.exists(group.primary) { return nil }
         let stem = group.primary.deletingPathExtension().lastPathComponent.count, name = new.deletingPathExtension().path
         let all = FileOps.mapGroup(group) { URL(fileURLWithPath: name + $0.lastPathComponent.dropFirst(stem)) }
@@ -247,13 +317,11 @@ enum OrientationWrites {
         return ImageGroup(primary: new, companions: all.companions, primaryIsRAW: group.primaryIsRAW)
     }
 
-    nonisolated private static func changed(_ url: URL) -> FileOpsError { .io(url, reason: "It was moved or changed meanwhile.") }
-
     /// Revert to Original: still the photo the windows show.
     static func revert(_ url: URL, _ name: String, in store: BackupStore, _ entry: Entry, on host: ToastHostView?) async throws -> BackupRecord {
-        let before = await RealFile.read(url).stamp
+        let before = await RealFile.stamps([url])[url]
         let record = try await SlowWork.watch("Reverting “\(FileNameFit.short(name))”", on: host) { try await store.revertToOriginal(url) }
-        await turned(url, entry.names, from: before)
+        await wrote([entry.key(url)], before, RealFile.stamps([url], settles: true)[url])
         return record
     }
 
@@ -277,8 +345,7 @@ enum OrientationWrites {
                 try await putBack(record, url, in: store, trashed, scope)
             }
             inverse.record = done.redo
-            entry.names.insert(entry.key(done.at))
-            await turned(done.at, entry.names, from: done.before)
+            wrote([entry.key(url), entry.key(done.at)], done.before, done.after)
             return done.at
         } catch {
             let problem = SaveCopy.undoFailed(url.lastPathComponent, error: error)
@@ -301,7 +368,7 @@ enum OrientationWrites {
     /// `url`, this one or another. `at`: `url` as the window spells it, when it is that file.
     @concurrent
     nonisolated private static func putBack(_ record: BackupRecord, _ url: URL, in store: BackupStore, _ trashed: FileStamp?, _ scope: WindowWatcherScope?)
-        async throws -> (redo: BackupRecord?, at: URL, before: FileContentStamp?) {
+        async throws -> (redo: BackupRecord?, at: URL, before: FileStamp?, after: FileStamp?) {
         await FileWorkGate.shared.enter(.restore, at: url)
         defer { FileWorkGate.shared.leave() }
         guard let key = await store.chainKey(ofRecord: record.id) else { throw BackupError.backupMissing }
@@ -320,14 +387,16 @@ enum OrientationWrites {
             if wentToTrash, file == filed { break }
             let at = CanonicalPath.key(real) == CanonicalPath.key(file) ? url : file
             scope?.ignore(paths: [at], for: .seconds(2))
-            let before = FileRead(at).stamp
+            let before = FileStamp(of: at)
             await store.rekey(from: filed, to: file)
             guard let now = await store.records(for: file).first(where: { $0.id == record.id }) else { throw BackupError.backupMissing }
-            return (try await store.restoreUnderGate(now).safety, at, before)
+            let redo = try await store.restoreUnderGate(now).safety
+            NetworkDate.settle(at)
+            return (redo, at, before, FileStamp(of: at))
         }
         let isTaken = !isAway && RealFile.isThere(real)
         if wentToTrash, isFiled || !isTaken { throw inTrash(url) }
-        if isFiled || isTaken { throw changed(url) }
+        if isFiled || isTaken { throw FileOpsError.changed(url) }
         throw FileOpsError.io(filed, reason: RealFile.isThere(folder) ? "It is no longer in its folder." : "Its folder can't be found.")
     }
 
@@ -344,11 +413,13 @@ enum OrientationWrites {
     private static var placeOrder: [String] = []
     private static let mostPlaces = 5000
 
-    private static func note(_ key: String, _ spot: Spot, _ began: ReadMoment) {
+    /// `landed`: since when another photo has the name, if that is known.
+    private static func note(_ key: String, _ spot: Spot, _ began: ReadMoment, _ landed: ReadMoment? = nil) {
         let last = places[key]
-        var place = Place(spot: spot, began: began, noted: .now, since: last?.noted)
+        // Never back: two transfers can tell of one name in the wrong order.
+        var place = Place(spot: spot, began: began, noted: max(landed ?? .now, last?.noted ?? began), since: last?.noted, earlier: last?.stamp)
         // Put back in the Finder and moved again: it was the same photo before.
-        if let stamp = last?.stamp, stamp == place.stamp { place.since = last?.since }
+        if let stamp = last?.stamp, stamp == place.stamp { place.since = last?.since; place.earlier = last?.earlier }
         places[key] = place
         if last == nil { placeOrder.append(key) }
         while placeOrder.count > mostPlaces { places[placeOrder.removeFirst()] = nil }
@@ -357,6 +428,8 @@ enum OrientationWrites {
 #if DEBUG
     /// Test seam.
     static var countForTesting: Int { line.count }
+    /// Test seam: so long nobody hears that a Replace took a photo away.
+    static var noteDelayForTesting: Duration?
 #endif
 
     /// Queues `body`. `planned`: where a Move or Rename means to put its
@@ -377,34 +450,8 @@ enum OrientationWrites {
             entry.known = await entry.files.value.known
             await waitForTurn(entry, before)
             entry.began = .now
-            guard kind == .rotate else { return await body(entry) }
-            // The same photo with new content: its remembered places stay true.
-            let keys = await entry.files.value.keys
-            let remembered = places.filter { if case .at(_, let key, _) = $0.value.spot { keys.contains(key) } else { false } }.map(\.key)
-            let before = await stamps(of: remembered)
-            entry.names = keys.union(remembered)
             await body(entry)
-            guard !remembered.isEmpty else { return }
-            let after = await stamps(of: remembered)
-            for key in remembered where before[key] != nil && places[key]?.stamp == before[key] { if let after = after[key] { rewrote(key, after) } }
         }
-    }
-
-    private static func stamps(of remembered: [String]) async -> [String: FileStamp] {
-        let urls = remembered.compactMap { key -> (String, URL)? in
-            if case .at(let url, _, _)? = places[key]?.spot { return (key, url) } else { return nil }
-        }
-        guard !urls.isEmpty else { return [:] }
-        let stamps = await RealFile.stamps(urls.map(\.1))
-        return Dictionary(uniqueKeysWithValues: urls.compactMap { key, url in stamps[url].map { (key, $0) } })
-    }
-
-    /// A window that knows the photo by its old name `key` has seen it as it was before.
-    private static func rewrote(_ key: String, _ after: FileStamp) {
-        guard var place = places[key], case .at(let url, let new, let before?) = place.spot, before != after else { return }
-        place.spot = .at(url, new, after)
-        places[key] = place
-        ownTurns.append(([key], content(before), content(after)))
     }
 
     /// Calculated as Foundation does it: another way is a microsecond off now and then.
@@ -415,9 +462,7 @@ enum OrientationWrites {
     /// Shrike saved the photo at `url`, outside the line: for the other windows it is
     /// still the photo they show, and its remembered places stay true.
     static func rewrote(_ url: URL, _ before: FileStamp?, _ after: FileStamp?) async {
-        guard let before, let after else { return }
-        ownTurns.append((Set(await RealFile.keys([url]).values), content(before), content(after)))
-        for (key, place) in places where place.stamp == before { rewrote(key, after) }
+        await wrote(Set(RealFile.keys([url]).values), before, after)
     }
 
     /// The photo read at `url` then has left since. By the plain path: no disk.
@@ -432,10 +477,7 @@ enum OrientationWrites {
         files.keys = Set(urls.map(key))
         // A photo that moved already, or that earlier work is going to move,
         // is also the photo at its new place.
-        for start in files.keys {
-            var at = start
-            for _ in 0..<8 { guard case .at(_, let next, _)? = places[at]?.spot else { break }; files.keys.insert(next); at = next }
-        }
+        for start in files.keys { files.keys.formUnion(trail(start)) }
         for other in before where !other.done.isOpen && other.kind == .move {
             let moves = await other.files.value.moves
             for old in files.keys { if let new = moves[old] { files.keys.insert(new) } }
@@ -512,7 +554,7 @@ enum OrientationWrites {
         var found = urls
         await add(.copy, urls, after: nil) { entry in
             for (index, url) in urls.enumerated() {
-                if case .here(let place) = await find(url, entry.key(url), seen: seen) { found[index] = place }
+                if case .here(let place, _) = await locate(url, entry.key(url), seen: seen) { found[index] = place }
             }
         }.value
         return found
@@ -574,34 +616,30 @@ enum OrientationWrites {
         return lstat(url.path, &info) != 0 && errno == ENOENT
     }
 
-    private enum Found { case here(URL), inTrash, refused(Refusal) }
+    private enum Found { case here(URL, FileStamp), inTrash, refused(Refusal) }
 
-    /// The photo a window shows, read at `url`. What is known of its way can be about
-    /// another photo that had the name later.
-    private static func find(_ url: URL, _ key: String, seen: Seen) async -> Found {
-        let found = await locate(url, key, seen: seen)
-        if case .here(let at) = found, !(await isAsSeen(at, key, seen)) { return .refused(.changed) }
-        return found
-    }
-
+    /// Where the photo of a window is, read at `url`. What is known of its way can be about
+    /// another photo that had the name later: `isAsSeen` comes after this.
     private static func locate(_ url: URL, _ key: String, seen: Seen) async -> Found {
-        let there = await RealFile.exists(url)
+        let there = await RealFile.stamps([url])[url]
         guard var place = places[key], place.noted > seen.at else {
-            guard there else { return .refused(.gone) }
-            return .here(url)    // perhaps changed or swapped outside Shrike since the picture was read
+            guard let there else { return .refused(.gone) }
+            return .here(url, there)    // perhaps changed or swapped outside Shrike since the picture was read
         }
-        if there {
+        if let there {
             // Put back in the Finder?
-            if let stamp = place.stamp, await RealFile.stamps([url])[url] == stamp { return .here(url) }
+            if there == place.stamp { return .here(url, there) }
+            // Or by the Undo of the Replace that took it away?
+            if let since = place.since, since > seen.at, there == place.earlier { return .here(url, there) }
             guard seen.isPicture, seen.at < place.began else { return .refused(.changed) }
         }
         if let since = place.since, since > seen.at { return .refused(.changed) }
         for _ in 0..<8 {
             guard case .at(let at, let next, let proof) = place.spot else {
-                if case .trash(_?) = place.spot, !there { return .inTrash }
+                if case .trash(_?) = place.spot, there == nil { return .inTrash }
                 return .refused(.changed)   // or deleted, on a disk without a Trash
             }
-            if let proof, await RealFile.stamps([at])[at] == proof { return .here(at) }
+            if let proof, await RealFile.stamps([at])[at] == proof { return .here(at, proof) }
             guard let further = places[next], further.noted > place.noted else { break }
             place = further
         }
@@ -611,26 +649,38 @@ enum OrientationWrites {
     /// Writes `ops` to the photo a window shows, read at `url` (`seen`).
     static func turn(_ url: URL, _ ops: [OrientationOp], seen: Seen, with rotator: LosslessRotator, in entry: Entry, host: ToastHostView? = nil,
                      willWrite: (URL) -> Void) async -> Turned {
-        let at: URL
-        switch await find(url, entry.key(url), seen: seen) {
-        case .here(let place): at = place
+        let at: URL, key = entry.key(url)
+        var now: FileStamp
+        switch await locate(url, key, seen: seen) {
+        case .here(let place, let file):
+            guard await isAsSeen(place, key, file, seen, rotator.backupStore) else { return .failed(Refusal.changed) }
+            (at, now) = (place, file)
         case .inTrash: return .inTrash
         case .refused(let why): return .failed(why)
         }
         willWrite(at)
+        let names: Set = [key, entry.key(at)]
         var results: [LosslessRotateResult] = []
         do {
             for op in ops {
-                let name = FileNameFit.short(at.lastPathComponent)
-                let before = await RealFile.read(at).stamp
-                results.append(try await SlowWork.watch("Rotating “\(name)”", on: host) {
-                    try await rotator.apply(op, to: at)
-                })
-                await turned(at, entry.names, from: before)
+                let name = FileNameFit.short(at.lastPathComponent), file = now
+                let result = try await SlowWork.watch("Rotating “\(name)”", on: host) {
+                    try await rotator.apply(op, to: at, asSeen: file)
+                }
+                results.append(result)
+                wrote(names, file, result.written)
+                now = result.written ?? file
             }
             return results.first.map { .written(at, $0) } ?? .failed(LosslessRotateError.transformFailed(underlying: ""))
         } catch {
-            if let first = results.first { _ = try? await rotator.undo(first) }
+            guard let first = results.first else { return .failed(error) }
+            // The first write goes back, but not over a photo that has come since.
+            do {
+                let back = try await rotator.undo(first, over: now)
+                wrote(names, now, back.now)
+            } catch LosslessRotateError.changedMeanwhile {
+                return .failed(LosslessRotateError.changedMeanwhile)
+            } catch {}      // why the turn failed says more
             return .failed(error)
         }
     }
@@ -706,11 +756,15 @@ enum RealFile {
         return Dictionary(uniqueKeysWithValues: paths.map { ($0, CanonicalPath.fold(withoutPrivate(found[$0] ?? $0))) })
     }
 
-    static func stamps(_ urls: [URL]) async -> [URL: FileStamp] {
+    /// `settles`: Shrike has just written them, see `NetworkDate`.
+    static func stamps(_ urls: [URL], settles: Bool = false) async -> [URL: FileStamp] {
         guard !urls.isEmpty else { return [:] }
         return await Task.detached(priority: .userInitiated) {
             var stamps: [URL: FileStamp] = [:]
-            for url in urls { stamps[url] = FileStamp(of: url) }
+            for url in urls {
+                if settles { NetworkDate.settle(url) }
+                stamps[url] = FileStamp(of: url)
+            }
             return stamps
         }.value
     }

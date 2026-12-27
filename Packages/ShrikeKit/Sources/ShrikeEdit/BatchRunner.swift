@@ -719,7 +719,7 @@ public struct BatchRunner: Sendable {
         if !result.rotations.isEmpty {
             let rotator = LosslessRotator(backupStore: backups)
             for rotation in result.rotations.reversed() {
-                do { notSaved += try await rotator.undo(rotation) } catch { firstError = firstError ?? error }
+                do { notSaved += try await rotator.undo(rotation).notSaved } catch { firstError = firstError ?? error }
             }
         }
         // Replace victims of a Batch rename come back from the Trash with their chain, guards and
@@ -1472,7 +1472,7 @@ public struct BatchRunner: Sendable {
                 try Task.checkCancellation()
                 // A volume with no Trash throws `.noTrash` here: the item fails and nothing is deleted
                 // (as in 0.2.32).
-                let receipt = try await fileOps.trashUnderGate([ImageGroup(primary: victim)])
+                let receipt = try await fileOps.trashUnderGate([ImageGroup(primary: victim)]).orError()
                 result.backupsNotSaved += receipt.backupsNotSaved
                 victimReceipt = receipt
             } else { try Task.checkCancellation() }

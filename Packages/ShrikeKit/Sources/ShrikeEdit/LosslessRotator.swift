@@ -97,8 +97,11 @@ public final class LosslessRotateResult: Sendable, Equatable {
     public let newOrientation: ExifOrientation
     /// Copy of the file as it was before the rotate.
     public let backup: BackupRecord
+    /// The file right after the write, before anybody else could touch it.
+    public let written: FileStamp?
 
-    init(url: URL, oldOrientation: ExifOrientation, newOrientation: ExifOrientation, backup: BackupRecord) {
+    init(url: URL, oldOrientation: ExifOrientation, newOrientation: ExifOrientation, backup: BackupRecord, written: FileStamp? = nil) {
+        self.written = written
         self.url = url
         self.oldOrientation = oldOrientation
         self.newOrientation = newOrientation
@@ -114,7 +117,7 @@ public final class LosslessRotateResult: Sendable, Equatable {
 /// Lossless (metadata-only) rotator for JPEG, HEIC/HEIF, TIFF and PNG.
 public actor LosslessRotator {
 
-    private let backupStore: BackupStore
+    public nonisolated let backupStore: BackupStore
 
     /// Test seams: run just before the backup, and between the backup and the replace.
     private let beforeBackup: (@Sendable (URL) throws -> Void)?
@@ -137,8 +140,9 @@ public actor LosslessRotator {
     /// HEIC/HEIF, TIFF or PNG by content, and not a camera RAW (DNG is
     /// TIFF-based, so the RAW check matters). Reads the file header.
     public static func isSupported(_ url: URL) -> Bool {
-        guard !ImageFormat.isCameraRAW(url),
-              let src = CGImageSourceCreateWithURL(url as CFURL,
+        guard !ImageFormat.isCameraRAW(url) else { return false }
+        NetworkDate.settle(url)
+        guard let src = CGImageSourceCreateWithURL(url as CFURL,
                                                    [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(src) == 1,
               let typeID = CGImageSourceGetType(src) as String?,
@@ -165,9 +169,10 @@ public actor LosslessRotator {
         try await apply(horizontal ? .flipHorizontal : .flipVertical, to: url)
     }
 
-    /// Apply `op` to the displayed image by rewriting the orientation tag.
+    /// Apply `op` to the displayed image by rewriting the orientation tag. `asSeen`: the
+    /// file the window means; another one that has its name by now is not turned.
     @discardableResult
-    public func apply(_ op: OrientationOp, to shownURL: URL) async throws -> LosslessRotateResult {
+    public func apply(_ op: OrientationOp, to shownURL: URL, asSeen: FileStamp? = nil) async throws -> LosslessRotateResult {
         // Through a symbolic link the real photo is rotated, next to where it is; the link stays.
         let url = SymbolicLink.realFile(of: shownURL)
         let activeWork = ActiveWork.shared.begin(kind: .rotateWrite, detail: url.lastPathComponent)
@@ -178,6 +183,8 @@ public actor LosslessRotator {
         try FileOps.checkCanChange(url)
         NetworkDate.settle(url)
         let asRead = FileStamp(of: url)       // taken before the first byte is read
+        // Not the date: the settling can have changed it.
+        if let asSeen, let now = FileStamp(of: shownURL), now.inode != asSeen.inode || now.size != asSeen.size { throw LosslessRotateError.changedMeanwhile }
         guard Self.isSupported(url),
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src)
@@ -246,15 +253,20 @@ public actor LosslessRotator {
             throw LosslessRotateError.write(error, url, else: .atomicReplaceFailed(underlying: "\(error)"))
         }
         await backupStore.noteWritten(url)   // the chain applies only while the file looks like this
-        return LosslessRotateResult(url: shownURL, oldOrientation: old, newOrientation: new, backup: record)
+        NetworkDate.settle(url)
+        return LosslessRotateResult(url: shownURL, oldOrientation: old, newOrientation: new, backup: record, written: FileStamp(of: shownURL))
     }
 
-    /// Undo a rotate by restoring the pre-rotate backup (byte-exact). Returns how many photos' backup
-    /// information could not be saved (0 or 1, `BackupStore.restoreReporting`).
+    /// Undo a rotate by restoring the pre-rotate backup (byte-exact). `left`: only over this file. Returns
+    /// how many photos' backup information could not be saved (0 or 1, `BackupStore.restoreReporting`),
+    /// and the file as it is then.
     @discardableResult
-    public func undo(_ result: LosslessRotateResult) async throws -> Int {
+    public func undo(_ result: LosslessRotateResult, over left: FileStamp? = nil) async throws -> (notSaved: Int, now: FileStamp?) {
         let activeWork = ActiveWork.shared.begin(kind: .rotateWrite, detail: result.url.lastPathComponent)
         defer { ActiveWork.shared.end(activeWork) }
-        return try await backupStore.restoreReporting(result.backup).notSaved
+        await FileWorkGate.shared.enter(.restore, at: result.url)
+        defer { FileWorkGate.shared.leave() }
+        if let left, FileStamp(of: result.url) != left { throw LosslessRotateError.changedMeanwhile }
+        return try await (backupStore.restoreUnderGate(result.backup).notSaved, FileStamp(of: result.url))
     }
 }

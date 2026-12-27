@@ -16,6 +16,7 @@ import ImageIO
 @testable import ShrikeCore
 @testable import ShrikeEdit
 @testable import ShrikeIO
+@testable import ShrikeRendering
 
 @MainActor
 final class RandomFolderChangesTests: XCTestCase {
@@ -24,14 +25,17 @@ final class RandomFolderChangesTests: XCTestCase {
     private var dir: URL!
     private var store: BackupStore!
     private var nextSize = 0
+    private var longEdge = 0
 
     override func setUp() async throws {
         root = TestScratch.directory.appendingPathComponent("random-\(UUID().uuidString)", isDirectory: true)
         ViewerWindow.orientationWriteDelay = .seconds(120)   // written when the test says so
+        longEdge = Prefs.maxDisplayLongEdge
     }
 
     override func tearDown() async throws {
         ViewerWindow.orientationWriteDelay = .milliseconds(500)
+        Prefs.maxDisplayLongEdge = longEdge
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -46,12 +50,18 @@ final class RandomFolderChangesTests: XCTestCase {
         }
     }
 
-    /// The long edge says which photo it is, also after a turn.
+    /// The long edge and the colour say which photo it is, also after a turn.
     private func photo(_ name: String) throws {
         nextSize += 1
+        XCTAssertLessThan(nextSize, 7 * 7 * 7, "each photo has a colour of its own")
         let url = dir.appendingPathComponent(name)
+        let context = CGContext(data: nil, width: 1000 + nextSize, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let parts = [nextSize / 49, nextSize / 7 % 7, nextSize % 7].map { CGFloat(20 + 36 * $0) / 255 }
+        context.setFillColor(CGColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1000 + nextSize, height: 300))
         let to = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
-        CGImageDestinationAddImage(to, SaveFlowTests.image(width: 1000 + nextSize, height: 300), nil)
+        CGImageDestinationAddImage(to, context.makeImage()!, nil)
         XCTAssertTrue(CGImageDestinationFinalize(to))
     }
 
@@ -69,8 +79,12 @@ final class RandomFolderChangesTests: XCTestCase {
     private func turns() -> [Int: Int] {
         Dictionary(names().compactMap { file($0) }.map { ($0.photo, $0.turn) }, uniquingKeysWith: { a, _ in a })
     }
+    /// Which photo is on the canvas, by the colour of its texture. Not by its size: a small
+    /// screen gets a smaller picture, and then all turned photos have the same long edge.
     private func painted(_ viewer: ViewerWindow) -> Int {
-        viewer.imageViewForTesting.image.map { max($0.width, $0.height) } ?? 0
+        guard viewer.imageViewForTesting.image != nil, let colour = viewer.imageViewForTesting.lastUploadedBytesForTesting else { return 0 }
+        let parts = [colour.x, colour.y, colour.z].map { (Int($0) - 20 + 18) / 36 }
+        return 1000 + parts[0] * 49 + parts[1] * 7 + parts[2]
     }
 
     private func quiet(_ viewer: ViewerWindow) async -> Bool {
@@ -116,9 +130,11 @@ final class RandomFolderChangesTests: XCTestCase {
     }
 
     func testNameAndPictureAgree() async throws {
-        var steps = 0, turned = 0, refused = 0, wrong: [String] = []
+        var steps = 0, turned = 0, refused = 0, small = 0, wrong: [String] = []
         for seed in UInt64(1)...6 {
             var dice = Dice(state: seed)
+            // Every second time as on a small screen: smaller pictures than the photos.
+            Prefs.maxDisplayLongEdge = seed.isMultiple(of: 2) ? 1024 : longEdge
             dir = root.appendingPathComponent("\(seed)/Photos", isDirectory: true)   // no folder beside it
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             for i in 1...8 { try photo(String(format: "%02d.jpg", i * 4)) }
@@ -161,6 +177,7 @@ final class RandomFolderChangesTests: XCTestCase {
                 var faults: [String] = []
                 if !ended { faults.append("no end") }
                 if file(name)?.photo != painted(viewer) { faults.append("\(name) is \(file(name)?.photo ?? 0), picture \(painted(viewer))") }
+                if let image = viewer.imageViewForTesting.image, painted(viewer) > max(image.width, image.height) { small += 1 }
                 if viewer.title != name { faults.append("title \(viewer.title)") }
                 if listed != names() { faults.append("list \(listed), folder \(names())") }
                 if !viewer.imageViewForTesting.showsPhotoNotStandIn { faults.append("small picture") }
@@ -168,8 +185,9 @@ final class RandomFolderChangesTests: XCTestCase {
                 if !faults.isEmpty { wrong.append("seed \(seed) round \(round): \(faults.joined(separator: ", ")) after \(story)") }
             }
         }
-        print("PROBE \(steps) steps, \(turned) turned, \(refused) refused, \(wrong.count) wrong")
+        print("PROBE \(steps) steps, \(turned) turned, \(refused) refused, \(small) smaller pictures, \(wrong.count) wrong")
         XCTAssertGreaterThan(turned, 10)
+        XCTAssertGreaterThan(small, 0, "some pictures are smaller than their photos")
         for one in wrong.prefix(12) { XCTFail(one) }
     }
     private static func text(_ report: FolderChange) -> String {

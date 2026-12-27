@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.37 - 2026-12-24
+## 0.2.38 - 2026-12-27
 
 ### New
 - Photos that exist only in Shrike's backups, for example after a Replace that was cut off, are shown when Shrike starts and in Settings > Editing. You can put them back. The list shows the reason in full, and both ends of a long name.
@@ -33,6 +33,8 @@
 - Shrike no longer closes when a very large panorama is shown at 100 %, or after a very large resize.
 - Rotate always turns the photo you see, also when it was moved or replaced a moment before.
 - In the viewer and in Compare, Delete moves only the photo you see to the Trash. If another program put a different photo at its place, Shrike says so and deletes nothing.
+- In the Browser, Rotate, Flip and Delete act only on the photo you see in the list. If another photo has taken its name in the meantime, Shrike leaves it alone, says so and refreshes the list.
+- A photo that was just replaced can be rotated right away in a window that already shows the new one.
 - Compare shows the right turn and name of a photo that was turned or renamed in another window or pane, and shows changes saved in other windows.
 - Compare no longer shows black pictures when an open window gets other photos.
 - Undo of a move says when a photo is back but also still in the other folder. Undo also brings the replaced photo back when the new one was deleted, and says everything that went wrong.
@@ -51,6 +53,7 @@
 - The Info panel follows a photo that is renamed. The title, Info panel and filmstrip follow a photo whose file is replaced or changed.
 - The viewer's Info panel no longer blinks when you change photos: it keeps its rows until the new values are there.
 - When only some of several photos could be moved, deleted, rotated or tagged, one message says which one stayed and why.
+- When several photos can't be moved to the Trash, each one keeps its own reason.
 - A photo that can no longer be read says so instead of showing its old picture.
 - An error message is no longer covered by the next message before you could read it.
 - A photo goes to the Trash at once, also while an Undo waits for a slow disk.
@@ -60,7 +63,8 @@
 - `{rating}` in Batch names is the rating you see in Shrike.
 - If two photos from a camera swap names and swap back, the newer stars stay, when Shrike stores ratings with the files.
 - A photo whose name changes only between capital and small letters stays in the list.
-- "Delete immediately" deletes only the photo you were asked about.
+- Renaming a photo to a name that is still in the list, although that photo is gone, no longer lists the name twice or closes Shrike.
+- "Delete immediately", on a disk without a Trash, deletes only the photo you saw, never another one that got the same name in the meantime.
 - Two windows that copy or move into the same folder can no longer remove each other's photos.
 - Shrike no longer overwrites a photo that another app changed in the meantime.
 - An open edit stays on its photo when the photo is moved or deleted elsewhere, and it stays on screen when the file changes. Save says so when the photo is gone, keeps your edits, and works again when the photo is back.

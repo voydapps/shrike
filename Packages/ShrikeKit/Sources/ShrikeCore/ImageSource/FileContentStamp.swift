@@ -14,7 +14,7 @@
 import Foundation
 
 public struct FileContentStamp: Equatable, Sendable {
-    private let size: Int64
+    let size: Int64
     /// Microseconds; `.min` when the disk has no date.
     private let modified: Int64
 

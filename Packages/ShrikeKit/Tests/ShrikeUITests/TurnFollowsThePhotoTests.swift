@@ -297,12 +297,28 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         await viewer.waitForPendingFileWork()
         try photo("a.jpg")
         browser.contentController.selectAll()
+        let listedAt = browser.listedAt
         browser.perform(.rotateRight)
         await browser.waitForOrientationWrites()
         XCTAssertEqual(turns(dir) + " | " + turns(target), "a.jpg:1 | a.jpg:1")
         XCTAssertEqual(browser.toastHost.content?.message, RotateCopy.failed("a.jpg", error: OrientationWrites.Refusal.changed))
-        // With nothing at the name there is no doubt.
-        try FileManager.default.removeItem(at: a)
+        // Now it is listed, and the next press is about that one.
+        await wait { browser.listedAt > listedAt }
+        XCTAssertEqual(browser.contentController.selectedItems.count, 1)
+        browser.perform(.rotateRight)
+        await browser.waitForOrientationWrites()
+        XCTAssertEqual(turns(dir) + " | " + turns(target), "a.jpg:6 | a.jpg:1")
+    }
+
+    /// With nothing at the name there is no doubt: the photo is followed.
+    func testTheBrowserFollowsAPhotoThatLeft() async throws {
+        let a = try photo("a.jpg"), browser = try await browser(1), viewer = viewer(a)
+        defer { browser.close(); viewer.close() }
+        browser.stopWatching()
+        viewer.transfers.slots = DestinationSlots(defaults: makeTestDefaults())
+        viewer.transfer(.move, ImageGroup(primary: a), to: target)
+        await viewer.waitForPendingFileWork()
+        browser.contentController.selectAll()
         browser.perform(.rotateRight)
         await browser.waitForOrientationWrites()
         XCTAssertEqual(turns(target), "a.jpg:6")
@@ -336,10 +352,10 @@ final class TurnFollowsThePhotoTests: XCTestCase {
                     await browser.waitForPendingFileWork()
                 }
                 let toast = await press(window)
-                // After the Undo the old photo is back: turning it would be right, too.
+                // After the Undo the old photo is back, and it is the one on the screen.
                 XCTAssertFalse(turns(dir).contains(":6"), "\(verb) undo \(undo): \(turns(dir)) | \(turns(target))")
-                if !undo { XCTAssertEqual(turns(target), "a.jpg:1", "\(verb)") }
-                XCTAssertEqual(toast, "Couldn't rotate “a.jpg”. It was moved or changed meanwhile.", "\(verb) undo \(undo)")
+                XCTAssertEqual(turns(target), undo ? "a.jpg:6" : "a.jpg:1", "\(verb)")
+                XCTAssertEqual(toast, undo ? nil : "Couldn't rotate “a.jpg”. It was moved or changed meanwhile.", "\(verb) undo \(undo)")
                 // A window that read the new photo turns it.
                 if !undo {
                     let fresh = viewer(old)
@@ -355,8 +371,11 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     }
 
     /// Several photos replace others, and the window reads its new photo while the rest still runs.
+    /// Also when the word that the old one is gone comes late, as on a slow Mac.
     func testAWindowThatReadTheNewPhotoDuringTheReplace() async throws {
-        for verb in [FileVerb.move, .copy] {
+        defer { OrientationWrites.noteDelayForTesting = nil }
+        for (verb, delay) in [(FileVerb.move, nil), (.copy, nil), (.move, Duration.milliseconds(50)), (.copy, .milliseconds(50))] {
+            OrientationWrites.noteDelayForTesting = delay
             for name in ["a.jpg", "b.jpg", "c.jpg"] { try photo(name); try photo(name, in: target) }
             let window = viewer(target.appendingPathComponent("a.jpg"))
             defer { window.close() }
@@ -370,7 +389,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             browser.transfer(verb, browser.contentController.visibleItems.map(\.group), to: target)
             await browser.waitForPendingFileWork()
             _ = await press(window)
-            XCTAssertEqual(turns(target), "a.jpg:6 b.jpg:1 c.jpg:1", "\(verb): the first press")
+            XCTAssertEqual(turns(target), "a.jpg:6 b.jpg:1 c.jpg:1", "\(verb) late \(delay != nil): the first press")
             for folder in [dir!, target!, trash!] {
                 for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
             }
@@ -379,7 +398,9 @@ final class TurnFollowsThePhotoTests: XCTestCase {
 
     /// A long copy with Replace: a is replaced, the rest still runs, and the window shows the old a.
     func testATurnPressedWhileTheCopyGoesOn() async throws {
-        for showsNew in [false, true] {
+        defer { OrientationWrites.noteDelayForTesting = nil }
+        for (showsNew, delay) in [(false, nil), (true, nil), (false, Duration.milliseconds(50)), (true, .milliseconds(50))] {
+            OrientationWrites.noteDelayForTesting = delay
             for name in ["a.jpg", "b.jpg", "c.jpg"] { try photo(name); try photo(name, in: target) }
             let window = viewer(target.appendingPathComponent("a.jpg"))
             defer { window.close() }
@@ -387,14 +408,20 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             defer { browser.close(); other.close() }
             let deadline = Date().addingTimeInterval(8)
             while other.contentController.visibleItems.count != 3, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(other.contentController.visibleItems.count, 3)
+            other.stopWatching()   // the Browser of that folder does not list it again
+            let listedAt = other.listedAt, started = ReadMoment.now
             var pressed: Task<String?, Never>?
             browser.transfers.conflictResponder = { conflict in
                 if conflict.existing.first?.lastPathComponent == "c.jpg" {
                     if showsNew { window.markDisplayedForTesting(0) }
                     pressed = Task {
-                        if showsNew { return await self.press(window) }
-                        // The Browser of that folder has not listed it again.
-                        other.stopWatching()
+                        if showsNew {
+                            // Read before the old one is known to be gone, pressed after it.
+                            if delay != nil { await self.wait { OrientationWrites.hasLeft(self.target.appendingPathComponent("a.jpg"), since: started) } }
+                            return await self.press(window)
+                        }
+                        XCTAssertTrue(other.listedAt == listedAt, "it still shows the old photos")
                         _ = other.contentController.select(url: self.target.appendingPathComponent("b.jpg"))
                         other.perform(.rotateRight)
                         other.flushPendingOrientation()
@@ -407,7 +434,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             await browser.waitForPendingFileWork()
             _ = await pressed?.value
             await other.waitForOrientationWrites()
-            XCTAssertEqual(turns(target), showsNew ? "a.jpg:6 b.jpg:1 c.jpg:1" : "a.jpg:1 b.jpg:1 c.jpg:1", "shows the new one: \(showsNew)")
+            XCTAssertEqual(turns(target), showsNew ? "a.jpg:6 b.jpg:1 c.jpg:1" : "a.jpg:1 b.jpg:1 c.jpg:1", "shows the new one: \(showsNew), late \(delay != nil)")
             for folder in [dir!, target!, trash!] {
                 for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
             }
@@ -896,7 +923,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         defer { old.close(); browser.close() }
         browser.transfer(.move, [ImageGroup(primary: a)], to: target)
         await browser.waitForPendingFileWork()
-        await OrientationWrites.rotate([moved], owner: nil) { [store] _ in _ = try? await store!.revertToOriginal(moved) }.value
+        await OrientationWrites.rotate([moved], owner: nil) { [store] entry in _ = try? await OrientationWrites.revert(moved, "a.jpg", in: store!, entry, on: nil) }.value
         XCTAssertEqual(turns(target), "a.jpg:1")
         let toast = await press(old)
         XCTAssertEqual(turns(target), "a.jpg:6", toast ?? "-")

@@ -102,7 +102,7 @@ extension BrowserWindowController {
             let next = verb == .move ? Self.selectionAfterRemoving(work.map(\.primary), from: visible) : nil
             let outcome = await coordinator.run(verb, work, to: folder, ops: ops, reservation: reserved) { await entry.replaced($0) }
             await entry.replaced(outcome.receipt?.notPutBack ?? [])
-            if verb == .move { await entry.went((outcome.gone + outcome.goneInPart).map { ($0.source.primary, $0.result.primary) }) }
+            if verb == .move { entry.moved(outcome.gone + outcome.goneInPart) }
             entry.end()
             self?.finishTransfer(verb, outcome, of: work, folder: folder, next: next, fallback: first)
         }

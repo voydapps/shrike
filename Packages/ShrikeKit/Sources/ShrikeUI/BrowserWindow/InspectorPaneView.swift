@@ -721,6 +721,7 @@ final class InspectorPreviewImageView: NSImageView {
     }
 
     nonisolated static func thumbnail(_ url: URL, maxPixelSize: Int) -> CGImage? {
+        NetworkDate.settle(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         let options: [CFString: Any] = [

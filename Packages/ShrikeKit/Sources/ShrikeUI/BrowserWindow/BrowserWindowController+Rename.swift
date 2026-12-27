@@ -99,20 +99,23 @@ extension BrowserWindowController {
 
     /// The item keeps its place (no re-sort) and its culling values.
     private func didRename(from old: ImageGroup, to new: ImageGroup) {
-        let all = contentController.allItems
-        if let index = all.firstIndex(where: { $0.group.primary == old.primary }),
+        // The name can still be listed for a photo that another program took away.
+        let names = new.allURLs, listed = contentController.allItems
+        var items = listed.filter { $0.group.primary == old.primary || !names.contains($0.url) }
+        if let index = items.firstIndex(where: { $0.group.primary == old.primary }),
            var fresh = try? BrowserItem.make(from: new.primary) {
-            let previous = all[index]
+            let previous = items[index]
             fresh.group = new
             fresh.rating = previous.rating
             fresh.isFlagged = previous.isFlagged
             fresh.tags = previous.tags
             fresh.finderTags = previous.finderTags
             fresh.edited = previous.edited
-            var items = all
             items[index] = fresh
             contentController.setItems(items)
             _ = contentController.select(url: new.primary)
+            // What is known of that name (date taken, size) is about the photo that is gone.
+            if items.count < listed.count { fileContentsChanged(names) }
         }
     }
 

@@ -115,6 +115,7 @@ public struct PhotoInfo: Sendable, Equatable {
 
     /// Synchronous read (batch rename previews, tests).
     public static func readSync(_ url: URL) throws -> PhotoInfo {
+        NetworkDate.settle(url)
         let noCache = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let src = CGImageSourceCreateWithURL(url as CFURL, noCache) else {
             throw PhotoInfoError.cannotOpen

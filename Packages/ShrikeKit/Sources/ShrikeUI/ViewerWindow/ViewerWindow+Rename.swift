@@ -84,11 +84,17 @@ extension ViewerWindow {
     }
 
     private func didRename(from old: ImageGroup, to new: ImageGroup) {
-        if let index = list.index(of: old.primary) {
-            list.replace(at: index, with: new)
-            evictFromDecodeCache(old.primary)
-            reloadList(showing: intent.currentIndex)
+        guard old.primary != new.primary, list.index(of: old.primary) != nil else { return }
+        // The name can still be listed for a photo that another program took away.
+        var shown = intent.currentIndex
+        if let gone = list.remove(primaries: [new.primary]).first {
+            if gone.index < shown { shown -= 1 }
+            headerPixelSizes[new.primary] = nil
+            evictFromDecodeCache(new.primary)
         }
+        if let index = list.index(of: old.primary) { list.replace(at: index, with: new) }
+        evictFromDecodeCache(old.primary)
+        reloadList(showing: shown)
     }
 
     private func registerRenameUndo(_ step: RenameStep) {

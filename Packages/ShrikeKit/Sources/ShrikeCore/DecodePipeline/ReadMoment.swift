@@ -26,17 +26,18 @@ public struct FileRead: Sendable, Equatable {
     public let moment: ReadMoment
     public private(set) var stamp: FileContentStamp?
     /// The disk's number of the file, 0: not known. An app that writes into the file
-    /// keeps it; another file at the name has another one.
+    /// keeps it; another file at the name has another one. Not on a network disk: there
+    /// the number can belong to the name.
     public private(set) var number: UInt64 = 0
 
     /// Asks the disk: not on the main thread, and right before the file is read.
     public init(_ url: URL?) {
         moment = .now
         guard let url else { return }
-        NetworkDate.settle(url)
+        let isOnNetwork = NetworkDate.settle(url)
         stamp = FileContentStamp.read(url)
         var file = stat()
-        if lstat(url.path, &file) == 0 { number = UInt64(file.st_ino) }
+        if !isOnNetwork, lstat(url.path, &file) == 0 { number = UInt64(file.st_ino) }
     }
 
     /// The same picture, after the window that shows it has turned the file.

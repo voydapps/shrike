@@ -1131,7 +1131,8 @@ public final class BrowserWindowController: NSWindowController {
             // Enumeration has no saved marks yet. Keep known values for exact
             // survivors so a mark filter cannot transiently erase their selection.
             // Fresh file/group facts still win; request-bound hydration remains authoritative.
-            let known = Dictionary(uniqueKeysWithValues: contentController.allItems.map { ($0.url, $0) })
+            var known: [URL: BrowserItem] = [:]
+            for item in contentController.allItems { known[item.url] = item }     // a name that is listed twice must not end the app
             for i in firstPaintItems.indices {
                 guard let previous = known[firstPaintItems[i].url] else { continue }
                 firstPaintItems[i].rating = previous.rating
@@ -1315,7 +1316,9 @@ public final class BrowserWindowController: NSWindowController {
             guard let self else { return }
             // Stars set while this read was under way are newer.
             let newer = self.swappedReadGuard.written(since: token)
-            self.applyCullingValues(Dictionary(uniqueKeysWithValues: urls.filter { !newer.contains($0) }.map { ($0, records[$0] ?? FileRecord()) }))
+            var values: [URL: FileRecord] = [:]
+            for url in urls where !newer.contains(url) { values[url] = records[url] ?? FileRecord() }
+            self.applyCullingValues(values)
         }
     }
 
@@ -1371,41 +1374,20 @@ public final class BrowserWindowController: NSWindowController {
         guard !items.isEmpty else { return }
         let groups = items.map(\.group)
         let next = Self.selectionAfterRemoving(items.map(\.url), from: contentController.visibleItems.map(\.url))
-        let ops = fileOps
+        let ops = fileOps, store = services.backupStore, seen = seen(items)
         flushPendingOrientation()
         let what = groups.count == 1 ? "“\(FileNameFit.short(groups[0].displayName))”" : "\(groups.count) photos"
         let trash = OrientationWrites.trash(groups.map(\.primary), "Moving \(what) to the Trash", on: busyHost,
                                             after: trashOrder, in: trashChain) { [weak self] entry, done in
-            do {
-                let receipt = try await ops.trash(groups)
-                await entry.trashed(receipt)
-                entry.end()   // a question may follow
-                done.open()
-                await self?.didTrash(receipt, next: next)
-            } catch {
-                entry.end()
-                done.open()
-                let failures = await Task.detached { Self.failures(of: groups, error) }.value
-                if let stayed = await self?.handleTrashFailures(failures, next: next) { self?.toast(stayed, kind: .error) }
-            }
+            let files = await OrientationWrites.checkSeen(groups.map(\.primary), seen, in: entry, store)
+            let receipt = await ops.trashEach(groups, asSeen: files)
+            await entry.trashed(receipt)
+            entry.end()   // a question may follow
+            done.open()
+            await self?.didTrash(receipt, files, next: next)
         }
         trashChain = trash.chain
         trashOrder = trash.work
-    }
-
-    /// None of them went, and there is one error for all. When it is about one
-    /// file ("“a.jpg” is locked"), it counts for the others that are locked, too.
-    nonisolated static func failures(of groups: [ImageGroup], _ error: any Error) -> [(group: ImageGroup, error: FileOpsError)] {
-        let known = (error as? FileOpsError) ?? .io(groups[0].primary, reason: error.localizedDescription)
-        var all: [(group: ImageGroup, error: FileOpsError)] = groups.map { ($0, known) }
-        guard case .io(let url, let reason) = known, reason.hasPrefix("“\(url.lastPathComponent)” ") else { return all }
-        for i in all.indices where !groups[i].allURLs.contains(url) {
-            let file = groups[i].primary
-            var info = stat()
-            let isLocked = lstat(file.path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE) != 0
-            all[i].error = .io(file, reason: isLocked ? reason.replacingOccurrences(of: "“\(url.lastPathComponent)”", with: "“\(file.lastPathComponent)”") : "")
-        }
-        return all
     }
 
     /// Waits for queued trashes (tests).
@@ -1423,16 +1405,27 @@ public final class BrowserWindowController: NSWindowController {
 
     /// No Trash on the volume → the permanent-delete alert (Delete removes for good).
     /// Returns what stayed and why, to be said with the rest.
-    private func handleTrashFailures(_ failures: [(group: ImageGroup, error: FileOpsError)], next: URL?) async -> String? {
-        var told: [String] = []
-        let noTrash = failures.filter { if case .noTrash = $0.error { return true } else { return false } }
-        if let first = noTrash.first {
-            _ = first
+    private func handleTrashFailures(_ failures: [FileOpFailure], _ files: [URL: FileStamp], next: URL?) async -> String? {
+        var told: [String] = [], others: [FileActionCopy.Failure] = []
+        var noTrash: [FileOpFailure] = [], seen: [PhotoStamp] = []
+        for failure in failures {
+            guard case .noTrash = failure.error else { others.append((failure.group, failure.error)); continue }
+            noTrash.append(failure)
+        }
+        if !noTrash.isEmpty {
+            // The question is about the photos that are listed: one that arrives at a name
+            // just before it or while it is open is not deleted.
+            let all = zip(noTrash, await SeenPhoto.stamps(of: noTrash.map(\.group), files))
+            noTrash = []
+            for (failure, stamp) in all {
+                if stamp.isAnother { others.append((failure.group, FileOpsError.changed(failure.group.primary))); continue }
+                noTrash.append(failure)
+                seen.append(stamp)
+            }
+        }
+        if !noTrash.isEmpty {
             let copy = FileActionCopy.noTrashDelete(noTrash.map(\.group))
             let title = copy.message
-            // The question is about these photos: one that arrives at a name
-            // while it is open is not deleted.
-            let seen = await SeenPhoto.stamps(of: noTrash.map(\.group))
             let choice: Int?
             if let responder = alertResponderForTesting {
                 choice = responder(title)
@@ -1460,8 +1453,7 @@ public final class BrowserWindowController: NSWindowController {
                 removeFromList(deleted, next: next)
             }
         }
-        let others = failures.filter { if case .noTrash = $0.error { return false } else { return true } }
-        if !others.isEmpty { told.append(FileActionCopy.trashFailed(others.map { ($0.group, $0.error) })) }
+        if !others.isEmpty { told.append(FileActionCopy.trashFailed(others)) }
         return told.isEmpty ? nil : told.joined(separator: " ")
     }
 
@@ -1484,8 +1476,10 @@ public final class BrowserWindowController: NSWindowController {
         updateSubtitle()
     }
 
-    private func didTrash(_ receipt: TrashReceipt, next: URL?) async {
-        let stayed = receipt.failures.isEmpty ? nil : await handleTrashFailures(receipt.failures.map { (group: $0.group, error: $0.error) }, next: next)
+    private func didTrash(_ receipt: TrashReceipt, _ files: [URL: FileStamp], next: URL?) async {
+        let stayed = receipt.failures.isEmpty ? nil : await handleTrashFailures(receipt.failures, files, next: next)
+        // Perhaps another photo has the name: list it, and the next ⌫ is about that one.
+        if stayed != nil { fileContentsChanged(receipt.failures.map(\.group.primary)) }
         guard !receipt.items.isEmpty else {
             if let stayed { toast(stayed, kind: .error) }
             return
@@ -1508,7 +1502,7 @@ public final class BrowserWindowController: NSWindowController {
         trashChain = OrientationWrites.fileWork(.move, originals, after: trashChain) { [weak self] entry in
             do {
                 let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self?.busyHost) { try await ops.restore(receipt) }
-                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                await entry.cameBack(result)
                 entry.end()
                 guard let self else { return }
                 guard let first = result.photos.first else {

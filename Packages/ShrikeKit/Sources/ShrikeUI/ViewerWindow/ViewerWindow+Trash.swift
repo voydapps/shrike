@@ -28,7 +28,7 @@ extension ViewerWindow {
               let group = list[index] else { return }
         let isOnScreen = displayedItem?.group.primary == group.primary && !item.isRAWShown
             && !contentRoot.isShowingDecodeError && contentRoot.imageView.showsPhotoNotStandIn
-        let seen = seen ?? (isOnScreen ? OrientationWrites.Seen(contentRoot.pictureReadAt) : nil)
+        let seen = seen ?? .init(isOnScreen ? contentRoot.pictureReadAt : .now)
         flushPendingOrientation()
         let removed = list.remove(primaries: [group.primary])
         let folder = group.primary.deletingLastPathComponent()
@@ -41,9 +41,9 @@ extension ViewerWindow {
         let ops = fileOps, store = services.backupStore
         let trash = OrientationWrites.trash([group.primary], "Moving “\(FileNameFit.short(group.displayName))” to the Trash", on: contentRoot.toastHost,
                                             after: trashOrder, in: trashChain) { [weak self] entry, done in
+            let file = await OrientationWrites.checkSeen([group.primary], [seen], in: entry, store)
             do {
-                if let seen { try await OrientationWrites.checkSeen(group.primary, seen, in: entry, store) }
-                let receipt = try await ops.trash([group])
+                let receipt = try await ops.trash([group], asSeen: file)
                 await entry.trashed(receipt)
                 entry.end()
                 done.open()
@@ -51,7 +51,7 @@ extension ViewerWindow {
             } catch {
                 entry.end()   // a question may follow
                 done.open()
-                await self?.trashFailed(removed, error: error)
+                await self?.trashFailed(removed, file, error: error)
             }
         }
         trashChain = trash.chain
@@ -75,13 +75,18 @@ extension ViewerWindow {
 
     /// No Trash on the volume → the permanent-delete alert (Cancel puts the item back).
     /// Any other error → the item goes back where it was and an error toast.
-    private func trashFailed(_ removed: [RemovedGroup], error: any Error) async {
+    private func trashFailed(_ removed: [RemovedGroup], _ file: [URL: FileStamp], error: any Error) async {
         guard let entry = removed.first else { return }
+        var error = error
+        // The question is about the photo that was shown: another one that arrives at
+        // the name just before it or while it is open is not deleted.
+        var seen: [PhotoStamp] = []
+        if case .noTrash? = error as? FileOpsError {
+            seen = await SeenPhoto.stamps(of: [entry.group], file)
+            if seen[0].isAnother { error = FileOpsError.changed(entry.group.primary) }
+        }
         if case .noTrash? = error as? FileOpsError {
             let copy = FileActionCopy.noTrashDelete([entry.group])
-            // The question is about this photo: another one that arrives at
-            // the name while it is open is not deleted.
-            let seen = await SeenPhoto.stamps(of: [entry.group])
             let choice = await presentFileAlert(
                 message: copy.message, information: copy.information, buttons: copy.buttons
             )
@@ -128,6 +133,8 @@ extension ViewerWindow {
         // The files are back (restore or failed trash): Browsers list them again.
         let folder = first.group.primary.deletingLastPathComponent()
         for browser in browsersListing(folder) { browser.reloadCurrentFolder() }
+        // A look at the folder can have listed them meanwhile.
+        list.remove(primaries: Set(removed.map(\.group.primary)))
         list.insert(removed)
         if contentRoot.isEditModeActive { return syncListKeepingDisplayed() }
         hideEmptyState()
@@ -148,7 +155,7 @@ extension ViewerWindow {
         trashChain = OrientationWrites.fileWork(.move, originals, after: trashChain) { [weak self] entry in
             do {
                 let result = try await SlowWork.watch("Putting back “\(FileNameFit.short(name))”", on: self?.contentRoot.toastHost) { try await ops.restore(receipt) }
-                await entry.went(result.photos.map { ($0.source.primary, $0.now.primary) })
+                await entry.cameBack(result)
                 back.url = result.photos.first?.now.primary
                 back.seen = await .init(RealFile.read(back.url))
                 entry.end()

@@ -16,7 +16,8 @@ import ShrikeIO
 /// Presses waiting for their write: one set of files, the ops in order.
 struct BrowserPendingOrientation: Equatable {
     let urls: [URL]
-    let seen: OrientationWrites.Seen
+    /// What the list says of each.
+    let seen: [OrientationWrites.Seen]
     var ops: [OrientationOp]
     var net: ExifOrientation { ops.reduce(.up) { $0.applying($1) } }
 }
@@ -25,28 +26,28 @@ extension BrowserWindowController {
 
     /// ⌘L / ⌘R / ⇧⌘R and the flips on the selection.
     func orientSelection(_ op: OrientationOp) {
-        let selected = contentController.selectedItems.map(\.url).filter(\.isFileURL)
+        let selected = contentController.selectedItems.filter(\.url.isFileURL)
         guard !selected.isEmpty else { return }
         // On their way to the Trash, a turn could only fail. A photo being
         // moved or renamed is turned at its new place, without a word.
-        let urls = selected.filter { !OrientationWrites.isGoingToTrash($0) }
-        if urls.count < selected.count {
-            toast(RotateCopy.goingToTrash(selected.filter { !urls.contains($0) }.map(\.lastPathComponent)))
+        let staying = selected.filter { !OrientationWrites.isGoingToTrash($0.url) }
+        if staying.count < selected.count {
+            toast(RotateCopy.goingToTrash(selected.filter { !staying.contains($0) }.map(\.url.lastPathComponent)))
         }
-        guard !urls.isEmpty else { return }
+        guard !staying.isEmpty else { return }
         Culling.announce(RotateCopy.announcement(op))
-        let writable = services.backupStore == nil ? [] : urls.filter { OrientationWrites.canTurn($0) }
-        if writable.count < urls.count {
+        let writable = services.backupStore == nil ? [] : staying.filter { OrientationWrites.canTurn($0.url) }
+        if writable.count < staying.count {
             if case .rotate = op { toast(RotateCopy.browserSkipped) } else { toast(RotateCopy.browserSkippedFlip) }
         }
         guard !writable.isEmpty else { return }
-        let seen = OrientationWrites.Seen(at: listedAt, isPicture: false)
-        if var pending = pendingOrientation, pending.urls == writable, pending.seen == seen {
+        let urls = writable.map(\.url), seen = seen(writable)
+        if var pending = pendingOrientation, pending.urls == urls, pending.seen == seen {
             pending.ops.append(op)
             pendingOrientation = pending
         } else {
             flushPendingOrientation()
-            pendingOrientation = BrowserPendingOrientation(urls: writable, seen: seen, ops: [op])
+            pendingOrientation = BrowserPendingOrientation(urls: urls, seen: seen, ops: [op])
         }
         orientationTimer?.cancel()
         orientationTimer = Task { @MainActor [weak self] in
@@ -54,6 +55,11 @@ extension BrowserWindowController {
             guard !Task.isCancelled else { return }
             self?.flushPendingOrientation()
         }
+    }
+
+    /// The photos as they are listed now, for work that is about them.
+    func seen(_ items: [BrowserItem]) -> [OrientationWrites.Seen] {
+        items.map { .init(at: listedAt, isPicture: false, stamp: FileContentStamp(size: $0.fileSize, modified: $0.modificationDate)) }
     }
 
     /// Writes the pending presses now (timer, folder change, quit).
@@ -71,9 +77,9 @@ extension BrowserWindowController {
             defer { self?.orientationWritesInFlight -= 1 }
             self?.watcherScope.ignore(paths: pending.urls, for: .seconds(2))
             var steps: [FileVersionStep] = []
-            for url in pending.urls {
+            for (url, seen) in zip(pending.urls, pending.seen) {
                 let step = FileVersionStep(record: nil, url)
-                let turned = await OrientationWrites.turn(url, writes, seen: pending.seen, with: rotator, in: entry, host: self?.busyHost) {
+                let turned = await OrientationWrites.turn(url, writes, seen: seen, with: rotator, in: entry, host: self?.busyHost) {
                     if $0 != url { self?.watcherScope.ignore(paths: [$0], for: .seconds(2)) }
                 }
                 switch turned {
@@ -89,6 +95,8 @@ extension BrowserWindowController {
             }
             guard let self else { return }
             let done = steps.filter { $0.problem == nil }
+            // Perhaps another photo has the name: list it, and the next turn is about that one.
+            if done.count < steps.count { self.fileContentsChanged(steps.filter { $0.problem != nil }.compactMap(\.url)) }
             self.fileVersionsLanded(urls: done.compactMap(\.url))
             if !done.isEmpty { self.registerFileVersionUndo(done, actionName: allFlips ? "Flip" : "Rotate") }
             self.tell(steps, "photos weren't rotated")

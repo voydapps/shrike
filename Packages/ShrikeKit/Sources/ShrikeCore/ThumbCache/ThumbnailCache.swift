@@ -475,7 +475,8 @@ public actor ThumbnailCache {
                 do {
                     if let file = source as? FileImageSource {
                         decoded = .success(try await ThumbnailBlockingIO.run {
-                            try withExtendedLifetime(work) { try file.decodeImage(maxPixelSize: maxPixelSize) }
+                            NetworkDate.settle(file.url)
+                            return try withExtendedLifetime(work) { try file.decodeImage(maxPixelSize: maxPixelSize) }
                         })
                     } else { decoded = .success(try await source.loadCGImage(maxPixelSize: maxPixelSize)) }
                 } catch ImageSourceError.unsupported {
@@ -658,8 +659,9 @@ public actor ThumbnailCache {
     static func fullDecodeBytes(of url: URL) -> Int {
         let format = ImageFormat(url: url)
         // Opening a file that is only in iCloud would download it.
-        guard mayDecodeInFull(url), FileNow(url)?.isRemote == false,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard mayDecodeInFull(url), FileNow(url)?.isRemote == false else { return 0 }
+        NetworkDate.settle(url)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return 0 }

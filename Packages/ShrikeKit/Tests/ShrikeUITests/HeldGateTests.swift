@@ -10,6 +10,7 @@
 import XCTest
 import AppKit
 import UniformTypeIdentifiers
+import os
 @testable import ShrikeUI
 @testable import ShrikeCore
 @testable import ShrikeEdit
@@ -106,10 +107,25 @@ final class HeldGateTests: XCTestCase {
         for (name, _, _, _) in work { viewers.append(viewer(name == "v.jpg" ? saved : try photo(name))) }
         defer { viewers.forEach { $0.close() } }
         await holdGate()
+        // The main thread turns all the time. Its longest pause is counted in ticks of another
+        // thread, so that a slow machine makes both slow.
+        let elsewhere = OSAllocatedUnfairLock(initialState: 0)
+        let clock = Task.detached { while !Task.isCancelled { elsewhere.withLock { $0 += 1 }; try? await Task.sleep(for: .milliseconds(5)) } }
+        var turns = 0, longestPause = 0
+        let ticking = Task { @MainActor in
+            var last = elsewhere.withLock { $0 }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+                let now = elsewhere.withLock { $0 }
+                turns += 1
+                longestPause = max(longestPause, now - last)
+                last = now
+            }
+        }
+        defer { clock.cancel(); ticking.cancel() }
+        let begun = await waitUntil { turns > 0 }
+        XCTAssertTrue(begun)
         for (viewer, one) in zip(viewers, work) { one.2(viewer) }
-        // The main thread turns all the time.
-        var turns = 0
-        let ticking = Task { @MainActor in while !Task.isCancelled { turns += 1; try? await Task.sleep(for: .milliseconds(5)) } }
         for (viewer, one) in zip(viewers, work) {
             let host = viewer.contentRootForTesting.toastHost
             let told = await waitUntil { host.content?.message.hasPrefix(one.1) == true }
@@ -117,7 +133,9 @@ final class HeldGateTests: XCTestCase {
             let why = await waitUntil { host.content?.message == one.1 + " A disk is slow to answer." }
             XCTAssertTrue(why, "\(one.0): \(host.content?.message ?? "silence")")
         }
-        XCTAssertGreaterThan(turns, 20)
+        let atWork = turns, goesOn = await waitUntil { turns > atWork + 20 }
+        XCTAssertTrue(goesOn, "the main thread goes on while the disk hangs")
+        XCTAssertLessThan(longestPause, 100, "the main thread waited for the disk")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("t.jpg").path), "nothing went on behind the gate")
         release.open()
         for (viewer, one) in zip(viewers, work) {
@@ -125,7 +143,6 @@ final class HeldGateTests: XCTestCase {
             let gone = await waitUntil { viewer.contentRootForTesting.toastHost.content?.message.contains("slow to answer") != true }
             XCTAssertTrue(gone, "\(one.0): the notice goes when the work ends")
         }
-        ticking.cancel()
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("t.jpg").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("new.jpg").path))
         XCTAssertEqual(OrientationWrites.countForTesting, 0)
