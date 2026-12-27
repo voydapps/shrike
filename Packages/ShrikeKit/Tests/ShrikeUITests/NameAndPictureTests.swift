@@ -753,7 +753,7 @@ final class NameAndPictureTests: XCTestCase {
         let broken = dir.appendingPathComponent("0.jpg")
         try Data("not a photo".utf8).write(to: broken)
         let window = await compare([broken] + (try (1...3).map { try photo("\($0).jpg", $0 * 100) }))
-        await wait("error") { window.panes[0].loadedURL == nil && window.panes[1].view.imageView.image != nil }
+        await wait("error") { window.panes[0].view.isShowingError }
         window.trashFocused()
         await window.waitForPendingTrash()
         XCTAssertEqual(names(in: trash), ["0.jpg"])

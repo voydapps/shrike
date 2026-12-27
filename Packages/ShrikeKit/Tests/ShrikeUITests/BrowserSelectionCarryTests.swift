@@ -424,8 +424,15 @@ final class BrowserSelectionCarryTests: XCTestCase {
         XCTAssertEqual(compareNames(), ["p02.jpg", "p03.jpg", "p04.jpg", "p05.jpg"])
         let compare = try XCTUnwrap(CompareWindow.current)
         compare.focus(0)
+        await compare.waitUntilSeen()
         compare.keyDown(with: Self.three)
         await compare.waitForCullingWrites()
+        // The grid rated p02 above, so only Compare's own Undo shows that its key was taken.
+        XCTAssertEqual(compare.compareUndoManager.undoActionName, Culling.actionName(.rating), "the rating in Compare")
+        let ratedURL = compare.list[compare.panes[0].index].primary
+        XCTAssertEqual(ratedURL.lastPathComponent, "p02.jpg")
+        let stored = await compare.services.metadataStore.records(for: [ratedURL])[ratedURL]?.rating
+        XCTAssertEqual(stored, 3)
         compare.close()
         window.makeFirstResponder(grid)
         grid.keyDown(with: Self.shiftRight)
