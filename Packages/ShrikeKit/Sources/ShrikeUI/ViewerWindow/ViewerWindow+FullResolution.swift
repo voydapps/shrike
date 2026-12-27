@@ -48,6 +48,8 @@ extension ViewerWindow {
                     if self.fullResHairlineShown { self.contentRoot.completeHairlineIndicator() }
                     self.fullResHairlineShown = false
                     self.fullResTask = nil
+                    // The photo got a new name or place meanwhile: once more, from there.
+                    if !Task.isCancelled, self.displayedItem != item { self.requestFullResolutionIfNeeded() }
                 }
             }
             let queue = nav.decodeQueue
@@ -60,7 +62,7 @@ extension ViewerWindow {
                 try? await Task.sleep(nanoseconds: 16_000_000)
                 waits += 1
             }
-            guard !Task.isCancelled, !self.didTearDown, self.displayedItem == item,
+            guard !Task.isCancelled, !self.didTearDown, self.displayedItem == item, self.isListed(entry.sourceID, at: index),
                   !self.contentRoot.isEditModeActive, !view.isAtFit,
                   // It moved away meanwhile: the large picture may be of another photo.
                   !OrientationWrites.hasLeft(item.group.primary, since: self.contentRoot.pictureReadAt.moment) else { return }

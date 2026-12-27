@@ -123,6 +123,12 @@ public struct GroupList: Sendable, Equatable {
         }
     }
 
+    /// Index of the photo `url`. Nil also when a group only holds it as its RAW: what is done
+    /// to that group is done to another photo, too.
+    func place(of url: URL) -> Int? {
+        index(of: url).flatMap { groups[$0].primary.lastPathComponent == url.lastPathComponent ? $0 : nil }
+    }
+
     static func canonical(_ url: URL) -> String {
         url.standardizedFileURL.resolvingSymlinksInPath().path
     }
@@ -141,4 +147,14 @@ public struct RemovedGroup: Sendable, Equatable {
 public extension ImageGroup {
     /// "DSC_0042.jpg" — the primary's file name (a RAW companion is not named).
     var displayName: String { primary.lastPathComponent }
+
+    /// Where the photo is when it is renamed to `stem`.
+    internal func named(_ stem: String) -> URL {
+        primary.deletingLastPathComponent().appendingPathComponent(stem).appendingPathExtension(primary.pathExtension)
+    }
+
+    /// The same photo with those of its other files that `isKept` names.
+    internal func keeping(_ isKept: (URL) -> Bool) -> ImageGroup {
+        ImageGroup(primary: primary, companions: companions.filter { isKept($0.url) }, primaryIsRAW: primaryIsRAW)
+    }
 }

@@ -157,26 +157,11 @@ public actor NavigationController {
     }
 
     private let queue: DecodeQueue
-    private let thumbnailCache: ThumbnailCache?
     private var sources: [any ImageSource] = []
     private var currentIndex: Int = 0
 
-    public init(queue: DecodeQueue, thumbnailCache: ThumbnailCache? = nil) {
+    public init(queue: DecodeQueue) {
         self.queue = queue
-        self.thumbnailCache = thumbnailCache
-    }
-
-    /// Fetch a thumbnail for `index` from the shared `ThumbnailCache`.
-    /// Returns nil when no cache is wired (tests, legacy callers), when
-    /// the index is out of range, or when the thumbnail lookup throws
-    /// (unsupported format, disk error). Never blocks longer than the
-    /// cache's internal decode takes — memory tier is near-instant, disk
-    /// tier is ~20 ms for a 1024 px HEIC.
-    public func thumbnail(at index: Int, maxPixelSize: Int) async -> CGImage? {
-        guard let cache = thumbnailCache else { return nil }
-        guard sources.indices.contains(index) else { return nil }
-        let source = sources[index]
-        return try? await cache.thumbnail(for: source, maxPixelSize: maxPixelSize)
     }
 
     public func setNavigation(list: [any ImageSource], currentIndex: Int) async {

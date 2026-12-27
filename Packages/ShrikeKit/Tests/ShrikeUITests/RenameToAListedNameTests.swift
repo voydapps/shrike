@@ -209,6 +209,18 @@ final class RenameToAListedNameTests: XCTestCase {
         XCTAssertEqual(names(browser), ["A.jpg"])
     }
 
+    /// The RAW came after the Rename was asked for: it keeps its name and stays listed.
+    func testARAWThatCameWhileTheRenameWaitedStaysListed() async throws {
+        try photo("m.jpg", 100); try Data("raw".utf8).write(to: file("m.ORF"))
+        let browser = await opened(1)
+        defer { browser.close() }
+        XCTAssertEqual(browser.contentController.allItems.first?.group.companions.count, 1)
+        browser.rename(ImageGroup(primary: file("m.jpg")), to: "a", registerUndo: true)
+        await browser.waitForPendingFileWork()
+        await wait("m.ORF is listed") { self.names(browser).sorted() == ["a.jpg", "m.ORF"] }
+        XCTAssertEqual(browser.contentController.allItems.first { $0.url.lastPathComponent == "a.jpg" }?.group.companions.count, 0)
+    }
+
     // MARK: The viewer's list
 
     private func viewer(_ names: [String], at index: Int) async -> ViewerWindow {

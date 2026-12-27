@@ -50,8 +50,7 @@ extension BrowserWindowController {
     }
 
     func rename(_ group: ImageGroup, to stem: String, registerUndo: Bool) {
-        let name = group.primary.deletingLastPathComponent().appendingPathComponent(stem).appendingPathExtension(group.primary.pathExtension)
-        runRename({ group }, planned: name, { ops in try await ops.renameReporting(group, toStem: stem) }, done: { [weak self] result in
+        runRename({ group }, planned: group.named(stem), { ops in try await ops.renameReporting(group, toStem: stem) }, done: { [weak self] result in
             if registerUndo { self?.registerRenameUndo(RenameStep(result)) }
         })
     }
@@ -62,8 +61,7 @@ extension BrowserWindowController {
     /// into `into`, which the step already registered on the other stack reads.
     func undoRename(from box: RenameStep, into next: RenameStep) {
         // Read after the earlier step ran (it may still be queued now).
-        let name = box.result.map { $0.group.primary.deletingLastPathComponent().appendingPathComponent($0.earlierStem)
-            .appendingPathExtension($0.group.primary.pathExtension) }
+        let name = box.result.map { $0.group.named($0.earlierStem) }
         runRename({ box.shownGroup }, planned: name, { ops in
             // The earlier step failed: told with the rename failure toast, never silent.
             guard let result = box.result else { throw CancellationError() }
@@ -76,7 +74,9 @@ extension BrowserWindowController {
         let ops = fileOps
         flushPendingOrientation()
         let now = shownGroup()?.primary
-        trashChain = OrientationWrites.fileWork(.move, [now].compactMap { $0 }, planned: zip([now].compactMap { $0 }, [name].compactMap { $0 }).map { ($0, $1) },
+        var plan: [(from: URL, to: URL)] = []
+        if let now, let name { plan = [(now, name)] }
+        trashChain = OrientationWrites.fileWork(.move, now.map { [$0] } ?? [], planned: plan,
                                                 after: trashChain) { [weak self] entry in
             let group = shownGroup()
             do {
@@ -116,6 +116,8 @@ extension BrowserWindowController {
             _ = contentController.select(url: new.primary)
             // What is known of that name (date taken, size) is about the photo that is gone.
             if items.count < listed.count { fileContentsChanged(names) }
+            // A RAW that came while the Rename waited kept its name: list it.
+            if previous.group.companions.count > old.companions.count { reloadCurrentFolder() }
         }
     }
 

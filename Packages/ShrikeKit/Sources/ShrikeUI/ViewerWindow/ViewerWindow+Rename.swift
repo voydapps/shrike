@@ -36,8 +36,7 @@ extension ViewerWindow {
 
     /// Renames every file of `group`, queued behind other file work.
     func rename(_ group: ImageGroup, to stem: String, registerUndo: Bool) {
-        let name = group.primary.deletingLastPathComponent().appendingPathComponent(stem).appendingPathExtension(group.primary.pathExtension)
-        runRename({ group }, planned: name, { ops in try await ops.renameReporting(group, toStem: stem) }, done: { [weak self] result in
+        runRename({ group }, planned: group.named(stem), { ops in try await ops.renameReporting(group, toStem: stem) }, done: { [weak self] result in
             if registerUndo { self?.registerRenameUndo(RenameStep(result)) }
         })
     }
@@ -48,8 +47,7 @@ extension ViewerWindow {
     /// into `into`, which the step already registered on the other stack reads.
     func undoRename(from box: RenameStep, into next: RenameStep) {
         // Read after the earlier step ran (it may still be queued now).
-        let name = box.result.map { $0.group.primary.deletingLastPathComponent().appendingPathComponent($0.earlierStem)
-            .appendingPathExtension($0.group.primary.pathExtension) }
+        let name = box.result.map { $0.group.named($0.earlierStem) }
         runRename({ box.shownGroup }, planned: name, { ops in
             // The earlier step failed: told with the rename failure toast, never silent.
             guard let result = box.result else { throw CancellationError() }
@@ -62,7 +60,9 @@ extension ViewerWindow {
         let ops = fileOps
         flushPendingOrientation()
         let now = shownGroup()?.primary
-        trashChain = OrientationWrites.fileWork(.move, [now].compactMap { $0 }, planned: zip([now].compactMap { $0 }, [name].compactMap { $0 }).map { ($0, $1) },
+        var plan: [(from: URL, to: URL)] = []
+        if let now, let name { plan = [(now, name)] }
+        trashChain = OrientationWrites.fileWork(.move, now.map { [$0] } ?? [], planned: plan,
                                                 after: trashChain) { [weak self] entry in
             let group = shownGroup()
             do {
@@ -84,17 +84,16 @@ extension ViewerWindow {
     }
 
     private func didRename(from old: ImageGroup, to new: ImageGroup) {
-        guard old.primary != new.primary, list.index(of: old.primary) != nil else { return }
-        // The name can still be listed for a photo that another program took away.
-        var shown = intent.currentIndex
-        if let gone = list.remove(primaries: [new.primary]).first {
-            if gone.index < shown { shown -= 1 }
-            headerPixelSizes[new.primary] = nil
-            evictFromDecodeCache(new.primary)
-        }
-        if let index = list.index(of: old.primary) { list.replace(at: index, with: new) }
-        evictFromDecodeCache(old.primary)
-        reloadList(showing: shown)
+        guard old.primary != new.primary else { return }
+        var names: [String: URL] = [:]
+        for (was, now) in zip(old.allURLs, new.allURLs) { names[GroupList.canonical(was)] = now }
+        // As when another program renames it: the photo one sees has its new name in this turn, a key pressed next is for it.
+        guard applyRenames(names) else { return }
+        syncListKeepingDisplayed(names)
+        // The name was perhaps that of a photo on the screen that another program took away,
+        // or the file is not the one of the picture any more.
+        settle([])
+        if displayedItem?.group.primary == new.primary { followInBrowserSoon(new.primary) }
     }
 
     private func registerRenameUndo(_ step: RenameStep) {

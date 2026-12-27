@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.38 - 2026-12-27
+## 0.2.39 - 2026-12-27
 
 ### New
 - Photos that exist only in Shrike's backups, for example after a Replace that was cut off, are shown when Shrike starts and in Settings > Editing. You can put them back. The list shows the reason in full, and both ends of a long name.
@@ -28,11 +28,15 @@
 ### Fixed
 - Adding a tag no longer replaces the tags a photo already has.
 - When another app renames the photo you look at and removes another one at the same moment, Shrike no longer shows the wrong name. Trash, Rotate and stars act on the photo you see, also in Compare while the next photo loads.
+- When a photo was added to or removed from the folder while another one was loading, the viewer could show one photo under the name of another for a moment, and Delete, Rename, Move or a rating could go to the wrong photo. This is fixed, also for swipes, clicks in the filmstrip and photos dragged out of it.
+- Keys pressed right after a Rename work: Delete is no longer ignored, and stars are no longer lost.
+- Edit works at once after another app renames the photo you look at.
+- A photo you delete or move in the viewer no longer comes back into its list when another app changes the folder at the same moment.
 - Replace on a disk without a Trash keeps the old photo until the new one is completely copied. If something goes wrong, Shrike says so and keeps a copy.
 - The Replace question says when a disk has no Trash.
 - Shrike no longer closes when a very large panorama is shown at 100 %, or after a very large resize.
 - Rotate always turns the photo you see, also when it was moved or replaced a moment before.
-- In the viewer and in Compare, Delete moves only the photo you see to the Trash. If another program put a different photo at its place, Shrike says so and deletes nothing.
+- In the viewer and in Compare, Delete moves only the photo you see to the Trash. If another program put a different photo at its place after it was fully loaded, Shrike says so and deletes nothing.
 - In the Browser, Rotate, Flip and Delete act only on the photo you see in the list. If another photo has taken its name in the meantime, Shrike leaves it alone, says so and refreshes the list.
 - A photo that was just replaced can be rotated right away in a window that already shows the new one.
 - Compare shows the right turn and name of a photo that was turned or renamed in another window or pane, and shows changes saved in other windows.

@@ -813,7 +813,7 @@ final class NavigationPositionOverlayViewTests: XCTestCase {
     /// reach `completeHairline()`. This test documents that the overlay
     /// itself has no direct path from a stale Task to `completeHairline()`
     /// — the guard lives in `NavigationFeedbackState.shouldPaintFull`
-    /// and in `ViewerWindow.navigateWithFeedback` (CancellationError
+    /// and in `ViewerWindow.navigate(to:)` (CancellationError
     /// returns without touching the bar).
     ///
     /// This test pins the view's behavior if `completeHairline()` were
@@ -994,7 +994,7 @@ final class NavigationPositionOverlayViewTests: XCTestCase {
 
     /// Regression for the "no bar at all during rapid nav"
     /// report. The root cause was not in this view — it was in
-    /// `ViewerWindow.navigateWithFeedback`, which called
+    /// `ViewerWindow.navigate(to:)`, which called
     /// `completeHairlineIndicator()` on thumb paint, cancelling the
     /// pending 100 ms grace on every cached thumb hit (< 100 ms from
     /// nav begin). During a rapid-nav burst every thumb was a cache hit,

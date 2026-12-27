@@ -177,11 +177,7 @@ extension ViewerWindow {
             contentRoot.imageView.resetOrientation()
             for url in viewOnlyTurnedURLs { headerPixelSizes[url] = nil }
             viewOnlyTurnedURLs.removeAll()
-            // Only a schedule here (next/prev < 50 ms); the work runs later.
-            if pairedBrowser != nil {
-                let url = group.primary
-                browserFollow.call { [weak self] in self?.followInBrowser(url) }
-            }
+            followInBrowserSoon(group.primary)
         }
         let previousShown = displayedItem?.shownURL
         displayedItem = item
@@ -248,13 +244,15 @@ extension ViewerWindow {
                   !self.contentRoot.isEditModeActive else { return }
             // "100 %" comes from the file's pixel size.
             var drawn = size
-            // A turn pressed before the read returned has nothing to swap
-            // yet: apply the pending net turn here.
-            if let s = drawn, let pending = self.pendingOrientation,
-               GroupList.canonical(pending.url) == GroupList.canonical(url),
-               pending.net.components.quarters % 2 != 0 {
-                drawn = CGSize(width: s.height, height: s.width)
+            // A turn pressed before the read returned has nothing to swap yet: apply the
+            // pending net turn here, or the turn for viewing only (a Rename forgets the size, too).
+            var quarters = 0
+            if self.viewOnlyTurnedURLs.contains(url) {
+                quarters = Int(self.contentRoot.imageView.rotationDegrees / 90)
+            } else if let pending = self.pendingOrientation, GroupList.canonical(pending.url) == GroupList.canonical(url) {
+                quarters = pending.net.components.quarters
             }
+            if let s = drawn, quarters % 2 != 0 { drawn = CGSize(width: s.height, height: s.width) }
             if let drawn { self.headerPixelSizes[url] = drawn }
             self.contentRoot.imageView.sourcePixelSize = drawn
             self.requestFullResolutionIfNeeded()
@@ -280,6 +278,7 @@ extension ViewerWindow {
 
     /// Pushes the current `list` into the decode queue and shows `index`.
     func reloadList(showing index: Int) {
+        contentRoot.imageView.cancelActiveSwipe()
         // A new list shows every primary again.
         let sources: [any ImageSource] = list.groups.map { FileImageSource(url: $0.primary) }
         guard !sources.isEmpty else {
@@ -393,7 +392,7 @@ extension ViewerWindow {
     func handleEdgeOfFolder(_ direction: FolderScanner.Direction, fromSwipe: Bool = false) -> Bool {
         let count = list.count
         guard count > 0 else { return false }
-        let cursor = intent.currentIndex + stepsWaiting
+        let cursor = intent.currentIndex
         let atEdge = direction == .next ? cursor >= count - 1 : cursor <= 0
         guard atEdge else {
             if !fromSwipe { endOfFolderCue = nil }
@@ -552,6 +551,11 @@ extension ViewerWindow {
     /// which tests must not write to.
     static var openBrowserForGoTo: @MainActor (GoToFolderTarget, ShrikeServices) -> BrowserWindowController = {
         WindowCoordinator.shared.openBrowser(at: $0.folder, selecting: $0.selecting, services: $1)
+    }
+
+    /// Only a schedule here (next/prev < 50 ms); the work runs later.
+    func followInBrowserSoon(_ url: URL) {
+        if pairedBrowser != nil { browserFollow.call { [weak self] in self?.followInBrowser(url) } }
     }
 
     /// The paired Browser showing the same folder selects

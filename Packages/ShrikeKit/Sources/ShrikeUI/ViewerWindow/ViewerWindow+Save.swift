@@ -605,7 +605,7 @@ extension ViewerWindow {
         contentRoot.toast(ToastContent(SaveCopy.savedCopy(destination.lastPathComponent), actionTitle: "Show")) {
             [weak self] in
             guard let self, let index = self.list.index(of: destination) else { return }
-            self.coalesceNav { [weak self] in await self?.navigate(to: index) }
+            self.jump(to: index)
         }
         return true
     }

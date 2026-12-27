@@ -97,7 +97,12 @@ extension ViewerWindow {
         // the folder was read (a swap in two steps): now it is.
         let isThere = change.modified.contains { missed.contains(GroupList.canonical($0)) }
         for url in change.added where ImageFormat(url: url) != nil { missed.insert(GroupList.canonical(url)) }
-        if !change.added.isEmpty || isThere { insertAddedFiles(in: folder) }
+        // Renamed, and in no group: a download that is complete, or what an earlier rename left without its
+        // photo. Not any photo: the window can be open on some of the folder only.
+        let isLoose = change.renamed.contains {
+            ImageFormat.isFolderScanCandidate($0.to) && list.index(of: $0.to) == nil && (hasLooseFile || !ImageFormat.isFolderScanCandidate($0.from))
+        }
+        if !change.added.isEmpty || isThere || isLoose { insertAddedFiles(in: folder) }
         reportedAt = .now
         settle(change.modified)
     }
@@ -132,7 +137,7 @@ extension ViewerWindow {
     /// again. No matter of timing: the picture knows from which content of the
     /// file it was read, and one of an older content is drawn again. Until then
     /// a turn is refused (`OrientationWrites.Seen`).
-    private func settle(_ modified: [URL]) {
+    func settle(_ modified: [URL]) {
         settleRun &+= 1
         isSettling = true
         let run = settleRun
@@ -162,6 +167,7 @@ extension ViewerWindow {
                 // The photo that was asked for, whose reading the report cancelled.
                 if !isEditing, cursor != item.listIndex || !(self.contentRoot.imageView.showsPhotoNotStandIn || self.contentRoot.isShowingDecodeError) {
                     tries += 1
+                    // Not `jump`: the cursor stays, and a swipe goes on.
                     self.coalesceNav { [weak self] in await self?.navigate(to: cursor) }
                     continue
                 }
@@ -184,8 +190,10 @@ extension ViewerWindow {
                 if isEditing { return }
                 await self.redrawDisplayedKeepingViewNow()
                 // It can't be read any more, and the old picture is not it. (Not
-                // when something else came in between.)
-                if self.settleRun == run, !self.didTearDown, self.navCoalescer.isIdle, !self.contentRoot.isEditModeActive,
+                // when something else came in between, or the file has just moved:
+                // then once more.)
+                let isThere = await RealFile.read(item.shownURL).stamp == now.stamp
+                if isThere, self.settleRun == run, !self.didTearDown, self.navCoalescer.isIdle, !self.contentRoot.isEditModeActive,
                    self.displayedItem == item, self.contentRoot.pictureReadAt == picture {
                     self.contentRoot.pictureReadAt = now
                     self.showContextualDecodeError(index: item.listIndex)
@@ -213,17 +221,26 @@ extension ViewerWindow {
 
     /// Renames keep the item's place; marks follow the new URL. `names`: the new
     /// name by the old one. All at once: a name in it can be old and new, when
-    /// every photo moves on by one or two of them swap.
-    private func applyRenames(_ names: [String: URL]) -> Bool {
+    /// every photo moves on by one or two of them swap. A RAW or sidecar that keeps its
+    /// name is no part of the photo any more: Delete must not take it. The RAW is a photo of
+    /// its own from then on: the folder is read for it.
+    func applyRenames(_ names: [String: URL]) -> Bool {
         var places: Set<Int> = []
         for old in names.keys { if let index = list.index(of: URL(fileURLWithPath: old)) { places.insert(index) } }
         guard let first = places.first else { return false }
         func now(_ url: URL) -> URL { names[GroupList.canonical(url)] ?? url }
-        var groups = list.groups, shown: Int?
+        var groups = list.groups, shown: Int?, isParted = false
         var marks: [(URL, FileRecord?, FileBadgeExtras?)] = []
         for index in places {
-            let old = groups[index], new = ImageGroup(primary: now(old.primary), companions: old.companions.map { .init(url: now($0.url), kind: $0.kind) },
-                                                      primaryIsRAW: old.primaryIsRAW)
+            let old = groups[index], url = now(old.primary)
+            func stem(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent.lowercased() }
+            let name = stem(url), new = ImageGroup(primary: url, companions: old.companions.compactMap {
+                let at = now($0.url)
+                // "a.xmp" and "a.dng.xmp" are both of "a.jpg".
+                if stem(at) == name || $0.kind == .sidecar && stem(at.deletingPathExtension()) == name { return .init(url: at, kind: $0.kind) }
+                isParted = true
+                return nil
+            }, primaryIsRAW: old.primaryIsRAW)
             groups[index] = new
             marks.append((new.primary, cullingRecords.removeValue(forKey: old.primary), fileBadges.removeValue(forKey: old.primary)))
             if displayedItem?.group.primary == old.primary { shown = index }
@@ -234,8 +251,14 @@ extension ViewerWindow {
         }
         // A reading of the folder was faster than this report and has listed the
         // photo with its new name already: once is enough.
+        // (Or as the RAW of another one: a file is in one group only.)
         var doubled: Set<Int> = []
-        for (url, _, _) in marks { if let index = list.index(of: url), !places.contains(index) { doubled.insert(index) } }
+        for (url, _, _) in marks {
+            guard let index = list.index(of: url), !places.contains(index) else { continue }
+            let place = list.place(of: url) ?? -1       // -1: no group goes, and the list is another one all the same
+            if place < 0 { groups[index] = groups[index].keeping { $0 != url } }
+            doubled.insert(place)
+        }
         if !doubled.isEmpty {
             for index in groups.indices.reversed() where doubled.contains(index) {
                 groups.remove(at: index)
@@ -251,13 +274,25 @@ extension ViewerWindow {
         // turn that waits goes to the same photo.
         if let shown, let item = displayedItem {
             let url = now(item.shownURL)
-            displayedItem = DisplayedItem(group: groups[shown], listIndex: shown, generation: list.generation, shownURL: url)
+            // One sees the RAW, and it is not of this photo now: until the photo is drawn, keys are not for the photo.
+            let isOfThePhoto = groups[shown].allURLs.contains(url)
+            displayedItem = DisplayedItem(group: isOfThePhoto ? groups[shown] : ImageGroup(primary: url, primaryIsRAW: true),
+                                          listIndex: shown, generation: list.generation, shownURL: url)
             if contentRoot.isEditModeActive { contentRoot.editModeController.sourceURL = groups[shown].primary }
             // The info panel and a drag out of the photo, too: another photo can have the old name.
             contentRoot.setCurrentURL(url)
             refreshInspectorFileState()
+            contentRoot.setLivePhotoMovie(groups[shown].livePhotoMovie, newPhoto: false)
+            // Right after a swipe and behind the card of a broken photo the view still knows another one.
+            let view = contentRoot.imageView
+            // A turn for viewing only stays on the screen.
+            if viewOnlyTurnedURLs.remove(item.shownURL) != nil { viewOnlyTurnedURLs.insert(url) }
+            if view.sourceID == item.shownURL.absoluteString { view.sourceID = url.absoluteString }
         }
         if let waiting = pendingOrientation { pendingOrientation = PendingOrientation(url: now(waiting.url), seen: waiting.seen, ops: waiting.ops) }
+        // The next rename can bring a photo to the name of a file that was left (Undo).
+        if isParted { hasLooseFile = true }
+        if hasLooseFile { insertAddedFiles(in: marks[0].0.deletingLastPathComponent()) }
         return true
     }
 
@@ -272,14 +307,15 @@ extension ViewerWindow {
         var primaries: Set<URL> = []
         // An edit keeps its photo: see `letGoIfGone`.
         let edited = contentRoot.isEditModeActive ? displayedItem?.group.primary : nil
-        for index in Array(touched).sorted() {
+        for index in touched {
             guard let group = list[index] else { continue }
             if gone.contains(GroupList.canonical(group.primary)) {
-                if group.primary != edited { primaries.insert(group.primary) }
+                if group.primary != edited {
+                    primaries.insert(group.primary)
+                    alone.insert(group.primary.path)
+                }
             } else if group.companions.contains(where: { gone.contains(GroupList.canonical($0.url)) }) {
-                let kept = group.companions.filter { !gone.contains(GroupList.canonical($0.url)) }
-                list.replace(at: index, with: ImageGroup(primary: group.primary, companions: kept,
-                                                         primaryIsRAW: group.primaryIsRAW))
+                list.replace(at: index, with: group.keeping { !gone.contains(GroupList.canonical($0)) })
                 changed = true
             }
         }
@@ -301,10 +337,12 @@ extension ViewerWindow {
     /// Lists the folder again and inserts groups the list doesn't have,
     /// each after its nearest listed predecessor in name order. A group
     /// that gained a companion (a RAW next to its JPEG) is swapped in place.
+    /// A file is in one group only, and stays in it: a JPEG that comes to a RAW that is a
+    /// photo of its own is a photo beside it, or Delete would take a file nobody sees.
     /// `again`: a name was gone already, so the folder is read once more; not for
     /// ever, a share can go on listing it.
     func insertAddedFiles(in folder: URL, again: Bool = true) {
-        let hidden = Prefs.showHiddenFiles, before = leavings
+        let hidden = Prefs.showHiddenFiles, before = leavings, began = ReadMoment.now
         #if DEBUG
         beforeScanForTesting?()
         scansForTesting += 1
@@ -320,7 +358,7 @@ extension ViewerWindow {
             #endif
             // A file can have left since the folder was read, and its report
             // may have been here already.
-            let unlisted = scanned.flatMap(\.allURLs).filter { self.list.index(of: $0) == nil }
+            let files = scanned.flatMap(\.allURLs), unlisted = files.filter { self.list.index(of: $0) == nil }
             let there = await RealFile.stamps(unlisted)
             #if DEBUG
             self.beforeInsertForTesting?()
@@ -328,23 +366,41 @@ extension ViewerWindow {
             // A name left meanwhile, and its report was here: what was read is
             // old. Each new try needs another report, so this ends.
             guard before == self.leavings else { return self.insertAddedFiles(in: folder, again: again) }
+            let groups = scanned.flatMap { group in
+                let photo = self.list.index(of: group.primary)
+                return group.companions.contains {
+                    guard $0.kind == .raw else { return false }
+                    let at = self.list.index(of: $0.url)
+                    return at.map { $0 != photo } ?? (self.alone.contains($0.url.path) || OrientationWrites.isLeaving($0.url, since: began))
+                } ? ImageGrouping.group(group.allURLs, options: .showBothFiles) : [group]
+            }
             // One pass over the unchanged list (hash lookups), then one
             // insert: a per-file insert would rebuild the lookup each time.
             var changed = false, isOld = false
             var insertAt = 0
+            // By name: all are in one folder, and the list can spell that another way (a link).
+            lazy var present = Set(files.map(\.lastPathComponent))
             var additions: [RemovedGroup] = []
-            for group in scanned {
-                let isGone = group.allURLs.contains { there[$0] == nil && self.list.index(of: $0) == nil }
+            for group in groups {
+                // Shrike's own work tells nobody: what waits for the Trash or a Move is still in the folder.
+                let index = self.list.index(of: group.primary)
+                let isGone = index == nil && OrientationWrites.isLeaving(group.primary, since: began)
+                    || group.allURLs.contains { there[$0] == nil && self.list.index(of: $0) == nil }
                 if isGone { isOld = true }
-                if let index = self.list.index(of: group.primary) {
-                    if !isGone, let current = self.list[index], current != group,
-                       GroupList.canonical(current.primary) == GroupList.canonical(group.primary) {
-                        self.list.replace(at: index, with: group)
+                let new = group.keeping { self.list.index(of: $0).map { $0 == index } ?? true }
+                if let index {
+                    let current = self.list.groups[index]
+                    // What it holds and is still there stays its own, also when that is this photo.
+                    if !isGone, current != new, !current.companions.contains(where: { one in
+                        let name = one.url.lastPathComponent
+                        return !new.companions.contains { $0.url.lastPathComponent == name } && present.contains(name)
+                    }), GroupList.canonical(current.primary) == GroupList.canonical(group.primary) {
+                        self.list.replace(at: index, with: new)
                         changed = true
                     }
                     insertAt = index + additions.count + 1
-                } else if !isGone, group.allURLs.allSatisfy({ self.list.index(of: $0) == nil }) {
-                    additions.append(RemovedGroup(index: insertAt, group: group))
+                } else if !isGone {
+                    additions.append(RemovedGroup(index: insertAt, group: new))
                     insertAt += 1
                 }
             }
@@ -361,7 +417,17 @@ extension ViewerWindow {
                     self.syncListKeepingDisplayed()
                 }
             }
-            if isOld, again { self.insertAddedFiles(in: folder, again: false) }
+            guard isOld else { return }
+            if again { self.insertAddedFiles(in: folder, again: false) }
+            // What waits for the Trash or a Move can stay, when that fails: then it is listed.
+            guard let watched = self.watchedFolderPath, self.looksAgainIn != watched, !OrientationWrites.line.isEmpty else { return }
+            self.looksAgainIn = watched
+            OrientationWrites.whenWorkEnds.append { [weak self] in
+                // Another folder since: its own look has asked for itself.
+                guard let self, self.looksAgainIn == watched else { return }
+                self.looksAgainIn = nil
+                if self.watchedFolderPath == watched { self.insertAddedFiles(in: folder) }
+            }
         }
     }
 
@@ -373,7 +439,7 @@ extension ViewerWindow {
     func syncListKeepingDisplayed(_ names: [String: URL] = [:]) {
         guard !list.isEmpty else { return }
         let shown = displayedItem.flatMap { item in
-            list.index(of: item.group.primary).flatMap { index in
+            list.place(of: item.group.primary).flatMap { index in
                 list[index].map {
                     DisplayedItem(group: $0, listIndex: index, generation: list.generation,
                                   shownURL: item.shownURL)
@@ -388,7 +454,8 @@ extension ViewerWindow {
         // Gone meanwhile: the shown photo again, for the same clean end.
         let wanted = (intent.sourceAt(intent.currentIndex) as? FileImageSource).map { names[GroupList.canonical($0.url)] ?? $0.url }
         let cursor = wanted.flatMap { list.index(of: $0) }
-        var pendingTarget = navCoalescer.isIdle ? nil : cursor
+        // Nor for one that got its new name while it was read: that reading failed, and the card is up.
+        var pendingTarget = navCoalescer.isIdle && (names.isEmpty || !contentRoot.isShowingDecodeError) ? nil : cursor
         if pendingTarget == nil, !contentRoot.isEditModeActive, !navCoalescer.isIdle || (displayedItem != nil && shown == nil) {
             // Without its photo in the list the window goes to the place it is at.
             pendingTarget = index
@@ -398,8 +465,11 @@ extension ViewerWindow {
         let isRAWGone = shown.map { !$0.group.allURLs.contains($0.shownURL) } ?? false
         // A pair that shows its RAW, or is about to, still does.
         let sources = sources(replacing: cursor ?? index, with: cursor == nil ? (isRAWGone ? nil : shown?.shownURL) : wanted)
+        let beside = photosBeside
         // The cursor stays where the user wants to go: another report can come before.
         intent.setNavigation(list: sources, currentIndex: pendingTarget ?? index)
+        // Another photo is next now: not the one that slides in.
+        if beside != photosBeside { contentRoot.imageView.cancelActiveSwipe() }
         updateTitle()
         loadCullingRecords()
         if isRAWGone, pendingTarget == nil, let group = list[index] { return swapShownSource(at: index, to: group.primary, group: group) }
@@ -446,9 +516,11 @@ extension ViewerWindow {
         do {
             await navigation.decodeQueue.evict(url: url)
             if item.isRAWShown { await navigation.decodeQueue.evict(url: item.shownURL) }
-            guard !self.didTearDown, let index = self.list.index(of: url),
+            guard !self.didTearDown, let index = self.list.index(of: url), let source = self.intent.sourceAt(index)?.id,
                   let entry = try? await navigation.jumpEntry(to: index),
                   !self.didTearDown, self.displayedItem?.group.primary == url else { return }
+            // The decode queue still had the list from before.
+            guard entry.sourceID == source else { return self.reloadList(showing: self.intent.currentIndex) }
             #if DEBUG
             await self.redrawAfterDecodeForTesting?()
             #endif

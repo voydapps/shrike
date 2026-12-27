@@ -100,7 +100,8 @@ enum OrientationWrites {
         let kind: Kind
         /// The window it came from.
         let owner: ObjectIdentifier?
-        /// Paths as they were given, for questions that must not touch a disk.
+        /// Paths as they were given, for questions that must not touch a disk. None
+        /// for the Undo of a Trash (a Move with no plan): its photos come back.
         let plain: Set<String>
         /// It has left the line.
         let done = Gate()
@@ -126,6 +127,9 @@ enum OrientationWrites {
             token = nil
             passed.open()
             done.open()
+            let all = whenWorkEnds
+            whenWorkEnds = []
+            for look in all { look() }
         }
 
         fileprivate func key(_ url: URL) -> String {
@@ -205,6 +209,9 @@ enum OrientationWrites {
     /// Queued or running, lowest number first.
     private(set) static var line: [Entry] = []
     private static var lastNumber: UInt64 = 0
+    /// Called once, when the next piece of work leaves the line: windows that skipped a photo
+    /// because work was to take it away. That can have failed, and there can be more of it.
+    static var whenWorkEnds: [() -> Void] = []
 
     private enum Spot { case at(URL, String, FileStamp?), trash(FileStamp?) }
     /// The photo left somewhere between `began` and `noted`. `since`: another
@@ -440,7 +447,7 @@ enum OrientationWrites {
                             _ body: @escaping @MainActor (Entry) async -> Void) -> Task<Void, Never> {
         let before = line
         lastNumber &+= 1
-        let entry = Entry(number: lastNumber, kind: kind, owner: owner.map(ObjectIdentifier.init), plain: Set(urls.map(RealFile.plain)))
+        let entry = Entry(number: lastNumber, kind: kind, owner: owner.map(ObjectIdentifier.init), plain: kind == .move && planned.isEmpty ? [] : Set(urls.map(RealFile.plain)))
         if holdsQuit { entry.token = ActiveWork.shared.begin(kind: .transfer, detail: "Waiting for earlier work") }
         entry.files = Task { @MainActor in await realFiles(urls, planned, before) }
         if kind != .copy { line.append(entry) }
@@ -572,6 +579,13 @@ enum OrientationWrites {
     static func isGoingToTrash(_ url: URL) -> Bool {
         let plain = RealFile.plain(url)
         return line.contains { $0.kind == .trash && $0.plain.contains(plain) }
+    }
+
+    /// The photo waits for the Trash or a Move, or has left since `read`: a look at
+    /// the folder that began then can have found it. By the plain path: no disk.
+    static func isLeaving(_ url: URL, since read: ReadMoment) -> Bool {
+        let plain = RealFile.plain(url)
+        return hasLeft(url, since: read) || line.contains { $0.kind != .rotate && $0.plain.contains(plain) }
     }
 
     /// The turns `owner` still has to write to `url`.

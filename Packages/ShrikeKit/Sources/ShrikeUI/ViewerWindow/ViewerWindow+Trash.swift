@@ -24,13 +24,14 @@ extension ViewerWindow {
     /// `seen`: what is known of the photo; else it is the picture on the screen. An
     /// error card, a stand-in or the RAW says nothing about the photo's file: it goes.
     func trash(_ item: DisplayedItem, seen: OrientationWrites.Seen? = nil) {
-        guard let index = list.index(of: item.group.primary),
+        guard let index = list.place(of: item.group.primary),
               let group = list[index] else { return }
         let isOnScreen = displayedItem?.group.primary == group.primary && !item.isRAWShown
             && !contentRoot.isShowingDecodeError && contentRoot.imageView.showsPhotoNotStandIn
         let seen = seen ?? .init(isOnScreen ? contentRoot.pictureReadAt : .now)
         flushPendingOrientation()
         let removed = list.remove(primaries: [group.primary])
+        alone.insert(group.primary.path)
         let folder = group.primary.deletingLastPathComponent()
         evictFromDecodeCache(group.primary)
         showAfterRemoval(at: index, folder: folder)
@@ -95,6 +96,8 @@ extension ViewerWindow {
                     try await SlowWork.watch("Deleting “\(FileNameFit.short(entry.group.displayName))”", on: contentRoot.toastHost) {
                         try await fileOps.deleteImmediately(entry.group, asSeen: seen[0])
                     }
+                    // A look at the folder during the question can have listed it again.
+                    compareDidRemove([entry.group.primary])
                     return
                 } catch {
                     reinsert(removed)
@@ -135,7 +138,9 @@ extension ViewerWindow {
         for browser in browsersListing(folder) { browser.reloadCurrentFolder() }
         // A look at the folder can have listed them meanwhile.
         list.remove(primaries: Set(removed.map(\.group.primary)))
-        list.insert(removed)
+        // A RAW that a Move left behind is listed as a photo of its own, and stays one.
+        let back = removed.map { RemovedGroup(index: $0.index, group: $0.group.keeping { list.index(of: $0) == nil }) }
+        list.insert(back)
         if contentRoot.isEditModeActive { return syncListKeepingDisplayed() }
         hideEmptyState()
         reloadList(showing: min(first.index, list.count - 1))
@@ -179,7 +184,7 @@ extension ViewerWindow {
     }
 
     private func redoTrash(_ back: FileVersionStep) {
-        guard let url = back.url, let index = list.index(of: url), let current = list[index] else { return }
+        guard let url = back.url, let index = list.place(of: url), let current = list[index] else { return }
         trash(DisplayedItem(group: current, listIndex: index, generation: list.generation), seen: back.seen)
     }
 

@@ -22,7 +22,7 @@ extension ViewerWindow: SlideshowOrigin {
     func slideshowDidEnd(lastShown: ImageGroup?, finished: Bool) {
         if let group = lastShown, let index = list.index(of: group.primary),
            index != displayedItem?.listIndex {
-            coalesceNav { [weak self] in await self?.navigate(to: index) }
+            jump(to: index)
         }
         if isVisible { makeKeyAndOrderFront(nil) }
         if finished { contentRoot.toast("Slideshow finished.") }

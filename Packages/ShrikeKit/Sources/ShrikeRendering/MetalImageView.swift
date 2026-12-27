@@ -172,7 +172,7 @@ public final class MetalImageView: NSView {
 
     /// Identity (`ImageSource.id`) of the file whose pixels are on screen,
     /// set together with the image. `nil` when the caller didn't say.
-    public private(set) var sourceID: String?
+    public package(set) var sourceID: String?
 
     /// Hand the view a full image for a known file. Same as setting
     /// `image`, but records which file the pixels belong to.

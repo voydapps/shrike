@@ -332,6 +332,8 @@ public final class ViewerContentView: NSView {
     /// image index. `ViewerWindow` wires this to `navigate(to:)` via the
     /// nav coalescer.
     var onFilmstripJump: ((Int) -> Void)?
+    /// The photo the strip shows at an index.
+    func filmstripFile(at index: Int) -> URL? { filmstrip.file(at: index) }
 
     /// Called when the user scroll-wheel-scrubs the filmstrip. Receives
     /// +1 / -1 increments. `ViewerWindow` wires this to advance/retreat.
@@ -1846,6 +1848,8 @@ public final class ViewerContentView: NSView {
     }
     public func showDecodeError(nextEnabled: Bool = true) {
         errorOverlay.setNextEnabled(nextEnabled)
+        // The card is about the photo it names, not about one that slides in.
+        imageView.cancelActiveSwipe()
         if errorOverlay.isHidden { errorOverlay.announce() }
         errorOverlay.isHidden = false
         // The photo before the broken one must not show

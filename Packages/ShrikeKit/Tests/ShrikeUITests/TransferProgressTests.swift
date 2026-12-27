@@ -486,7 +486,10 @@ final class TransferProgressTests: XCTestCase {
         other.dismiss(animated: false)
     }
 
-    func testTicketDoesNotRetainReleasedHostOrClosedViewer() async throws {
+    func testTicketDoesNotRetainReleasedHostOrClosedViewer() throws {
+        try runWithoutXCTestEventPump { try await self.ticketDoesNotRetainReleasedHostOrClosedViewer() }
+    }
+    private func ticketDoesNotRetainReleasedHostOrClosedViewer() async throws {
         var host: ToastHostView? = ToastHostView(placement: .viewer)
         weak let weakHost = host
         var progress = ToastContent("Progress")

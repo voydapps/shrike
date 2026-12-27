@@ -5,7 +5,7 @@
 //  Integration tests for the predictive-hairline gate.
 //  Wires `DecodeTimePredictor` + `DecodeStatsStore` + `NavigationPosition
 //  OverlayView` + `NavigationFeedbackState` together the same way
-//  `ViewerWindow.navigateWithFeedback` does, minus the window / decode
+//  `ViewerWindow.navigate(to:)` does, minus the window / decode
 //  plumbing. This lets the gate logic be exercised deterministically:
 //
 //    1. beginNavigation() bumps generation

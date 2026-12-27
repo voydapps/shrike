@@ -126,7 +126,11 @@ extension ViewerWindow {
         let record = displayedItem.flatMap { cullingRecords[$0.group.primary] } ?? FileRecord()
         contentRoot.reviewControls.update(record: record, durable: services.metadataStore.persistenceStatus.isPersistent)
     }
-    func reviewJump(to index: Int) {
+    /// The cursor goes to `index` in this turn, its photo comes when it is read.
+    func jump(to index: Int) {
+        // A photo that slides in is there at once: it counts from the cursor of before.
+        contentRoot.imageView.finishActiveSwipe()
+        guard intent.jumpIntent(to: index) != nil else { return }
         coalesceNav { [weak self] in await self?.navigate(to: index) }
     }
 }

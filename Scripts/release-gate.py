@@ -22,8 +22,9 @@ import threading
 
 XCODE = Path('/Applications/Xcode_26.4.1.app/Contents/Developer')
 XCODE_VERSION = 'Xcode 26.4.1'
-# A hung test must not wait for the 90-minute job limit (one full run takes ~10 minutes).
-TEST_RUN_TIMEOUT = 30 * 60
+# One test run is a cold build plus the full suite: about 30 minutes, twice that on a slow runner.
+# Kept below the workflow's step limit, so a hung test ends here with its log named.
+TEST_RUN_TIMEOUT = 70 * 60
 PACKAGE_TIMEOUT = 40 * 60
 
 

@@ -59,7 +59,7 @@ final class HairlineCompletionRegressionTests: XCTestCase {
 
         // 1. Begin nav and let the full-res land FAST — before the
         //    predictor's detached Task got back to the main actor.
-        //    Mirrors what `navigateWithFeedback` does on a sub-10 ms
+        //    Mirrors what `navigate(to:)` does on a sub-10 ms
         //    cached / small-file decode after `d9d4f88` made
         //    `handleImageChange` non-blocking.
         let generation = feedbackState.beginNavigation()
@@ -249,13 +249,13 @@ final class HairlineCompletionRegressionTests: XCTestCase {
 
     // MARK: - End-to-end Phase D contract (orchestrator integration)
 
-    /// End-to-end flow `navigateWithFeedback` drives when the predictor
+    /// End-to-end flow `navigate(to:)` drives when the predictor
     /// races a slow decode. Asserts the hairline reaches Phase D after
     /// the full-res lands. Distinct from
     /// `NavigationPositionOverlayViewTests.testPhaseD_FullLifecycleCompletes`
     /// (which drives the view in isolation): this binds the orchestrator
     /// integration so a future refactor that drops the
-    /// `completeHairlineIndicator()` call from `navigateWithFeedback`
+    /// `completeHairlineIndicator()` call from `navigate(to:)`
     /// doesn't pass tests just because the view layer's own phase D
     /// machinery still works.
     func testFullResAfterPlaceholder_HairlineCompletesPhaseD() {

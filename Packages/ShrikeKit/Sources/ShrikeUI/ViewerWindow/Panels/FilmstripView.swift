@@ -138,8 +138,13 @@ final class FilmstripView: HUDSurfaceView {
     /// URL plus the private group type.
     func dragItem(for globalIndex: Int) -> NSPasteboardItem? {
         guard let group = groupProvider?(globalIndex) else { return nil }
+        if let file = file(at: globalIndex), !group.allURLs.contains(file) { return nil }
         return PhotoPasteboard.dragItem(for: group, source: dragSourceID)
     }
+
+    /// The photo the cell at `globalIndex` shows. The strip gets a new list a moment
+    /// after the window: it can be the one that had the place before.
+    func file(at globalIndex: Int) -> URL? { (cellsByIndex[globalIndex]?.source as? FileImageSource)?.url }
 
 #if DEBUG
     /// Test seam: the marks the cell at `globalIndex` draws.

@@ -173,7 +173,10 @@ final class DrawnSizeTests: XCTestCase {
     /// nothing, and the window is still freed. (Without the guard at the top of the redraw
     /// nothing observable differs here: the decode queue refuses after close; the test
     /// above is the one that can fail.)
-    func testLateWatcherEventOnAClosedViewerDrawsNothingAndTheWindowIsFreed() async throws {
+    func testLateWatcherEventOnAClosedViewerDrawsNothingAndTheWindowIsFreed() throws {
+        try runWithoutXCTestEventPump { try await self.lateWatcherEventOnAClosedViewerDrawsNothingAndTheWindowIsFreed() }
+    }
+    private func lateWatcherEventOnAClosedViewerDrawsNothingAndTheWindowIsFreed() async throws {
         let watching = ViewerWindow.watchFoldersForTesting
         ViewerWindow.watchFoldersForTesting = false
         defer { ViewerWindow.watchFoldersForTesting = watching }
@@ -196,7 +199,7 @@ final class DrawnSizeTests: XCTestCase {
             XCTAssertNil(viewer.imageViewForTesting.image, "a closed viewer must not show a photo again")
         }
         let freed = await Self.settle(timeout: 10) { weakViewer == nil }
-        // Report-only on the GitHub runner (unknown holder there), strict on the Mac.
+        // Report-only on the GitHub runner (see ClosedViewerReport), strict on the Mac.
         if !freed { ClosedViewerReport.raise(["the closed window was not freed within 10 s"]) }
         XCTAssertFalse(passedDecode, "a closed viewer must not decode and draw")
     }

@@ -16,11 +16,15 @@
 //  event stays alive until the test method returns, however long the test
 //  waits for it to be freed.
 //  XCTest only does this when NSApp already existed at the first wait of
-//  the process. On the GitHub runner it did (the leaks dumps of the
-//  2026-10-22 release gate show `_XCNSApp.applicationObject` as a root and
-//  the closed viewers held only by the main thread's autorelease pool);
-//  on the Mac it did not, so the release tests passed here and failed
-//  there.
+//  the process: it looks once and keeps the answer
+//  (`_XCNSApp.applicationObject`). Which answer it gets can differ from run
+//  to run. On the GitHub runner it was the app (the leaks dumps of the
+//  2026-10-22 release gate show it as a root and the closed viewers held only
+//  by the main thread's autorelease pool), and on 2026-12-27 in one full run
+//  on the Mac, too. Proved that day with the answer set by hand: every closed
+//  viewer stayed until its async test method returned (one `windowMoved` from
+//  the window server is enough), and was freed in 20 ms in the form below.
+//  Who makes NSApp that early in some runs is not known.
 //
 //  Here the test method is synchronous: the body runs as a main-actor task
 //  and this function turns the main run loop itself, one autorelease pool
@@ -41,6 +45,10 @@ private final class PumpFreeOutcome {
 extension XCTestCase {
 
     /// Runs `body` to its end without an XCTest waiter on the stack.
+    /// Each turn of the run loop is followed by a poll: a turn whose limit is over
+    /// before the loop goes to wait (a slow `beforeWaiting` observer, a busy Mac) ends
+    /// without a look at the main queue, and the body, which goes on from there, would
+    /// starve. A poll calls no such observer and takes what is in the queue.
     /// Call it from a synchronous test method; errors thrown by `body`
     /// are rethrown. Fails the test if `body` does not finish in
     /// `timeout` seconds.
@@ -60,6 +68,7 @@ extension XCTestCase {
                 return
             }
             autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+            autoreleasepool { _ = CFRunLoopRunInMode(.defaultMode, 0, true) }
         }
         try outcome.result?.get()
     }

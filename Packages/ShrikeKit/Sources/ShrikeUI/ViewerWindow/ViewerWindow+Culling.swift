@@ -46,12 +46,12 @@ extension ViewerWindow {
                     }
                     decision.didAdvance = true
                     self.reviewAutomaticMove = true
-                    self.reviewJump(to: index)
+                    self.jump(to: index)
                     self.reviewAutomaticMove = false
                 } else if kind == .undo, decision.didAdvance,
                           let index = self.list.groups.firstIndex(where: { $0.primary == item.group.primary }) {
                     self.reviewDecisionSerial &+= 1
-                    self.reviewAutomaticMove = true; self.reviewJump(to: index); self.reviewAutomaticMove = false
+                    self.reviewAutomaticMove = true; self.jump(to: index); self.reviewAutomaticMove = false
                 }
             }, suppressing: watcherScope)
     }

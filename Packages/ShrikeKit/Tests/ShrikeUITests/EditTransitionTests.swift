@@ -1630,7 +1630,10 @@ final class EditTransitionTests: XCTestCase {
 
     /// The window closes while the save waits, still locked, after the plain toast:
     /// nothing more is shown or registered, and the window goes away.
-    func testWindowClosedWhileTheSaveWaitsShowsNothingMoreAndIsReleased() async throws {
+    func testWindowClosedWhileTheSaveWaitsShowsNothingMoreAndIsReleased() throws {
+        try runWithoutXCTestEventPump(timeout: 300) { try await self.windowClosedWhileTheSaveWaitsShowsNothingMoreAndIsReleased() }
+    }
+    private func windowClosedWhileTheSaveWaitsShowsNothingMoreAndIsReleased() async throws {
         weak var weakViewer: ViewerWindow?
         let held = ClosedViewerParts()
         var urls: [URL] = [], original = Data(), undoName = ""
@@ -1662,7 +1665,8 @@ final class EditTransitionTests: XCTestCase {
         // out, the failure names what is still running, and whether the window goes away
         // later (a slow holder) or not at all (only the 10 s answer is asserted).
         // On the GitHub runner this release check is reported, not enforced (user decision
-        // 2026-11-17): the holder is unknown, the wait runs out in about 1 of 3 runs there
+        // 2026-11-17): the holder was unknown (since then: XCTest's waiter, in which this test
+        // ran; see ClosedViewerReport), the wait ran out in about 1 of 3 runs there
         // and never locally (~400 runs). The report below is still built and printed in full,
         // as expected failures (they do not fail the run); everywhere else they fail it.
         // Every other assertion in this test, including the backup check, stays strict.

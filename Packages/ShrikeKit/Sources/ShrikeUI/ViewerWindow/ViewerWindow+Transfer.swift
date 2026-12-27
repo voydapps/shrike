@@ -83,9 +83,10 @@ extension ViewerWindow {
 
         var removed: [RemovedGroup] = []
         var current = group
-        if verb == .move, let index = list.index(of: group.primary), let listed = list[index] {
+        if verb == .move, let index = list.place(of: group.primary), let listed = list[index] {
             current = listed
             removed = list.remove(primaries: [listed.primary])
+            alone.insert(listed.primary.path)
             evictFromDecodeCache(listed.primary)
             showAfterRemoval(at: index, folder: source)
         }
@@ -250,7 +251,7 @@ extension ViewerWindow {
     private func redoTransfer(_ receipt: FileOpReceipt) {
         let verb: FileVerb = receipt.kind == .copy ? .copy : .move
         for item in receipt.items {
-            let group = list.index(of: item.source.primary).flatMap { list[$0] } ?? item.source
+            let group = list.place(of: item.source.primary).flatMap { list[$0] } ?? item.source
             transfer(verb, group, to: receipt.destination)
         }
     }

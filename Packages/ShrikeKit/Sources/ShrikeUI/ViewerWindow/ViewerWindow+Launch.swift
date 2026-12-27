@@ -30,22 +30,10 @@ extension ViewerWindow {
         let wait = ShrikeSignposts.launch.begin("readyPhotoWait")
         let cached = await navigation.cachedEntry(at: index)
         ShrikeSignposts.launch.end("readyPhotoWait", wait, cached == nil ? "miss" : "hit")
-        guard let entry = cached else { return false }
+        guard let entry = cached, let sourceID = intent.sourceAt(index)?.id else { return false }
         // The first navigation (or a key press) may have painted meanwhile.
-        guard displayedItem == nil, !didTearDown, intent.currentIndex == index else { return false }
-        let layout = ShrikeSignposts.launch.begin("firstLayout")
-        contentView?.layoutSubtreeIfNeeded()
-        ShrikeSignposts.launch.end("firstLayout", layout)
-        let set = ShrikeSignposts.launch.begin("readyPhotoSetImage")
-        contentRoot.setImage(
-            entry.image, index: index, total: list.count,
-            sourceID: intent.sourceAt(index)?.id,
-            prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
-            readAt: entry.readAt
-        )
-        markDisplayed(index)
-        ShrikeSignposts.launch.end("readyPhotoSetImage", set)
-        ShrikeSignposts.launch.event("readyPhotoBeforeOrderFront", "idx=\(index)")
+        guard displayedItem == nil, !didTearDown, intent.currentIndex == index, sourceID == entry.sourceID else { return false }
+        paintFirstPhoto(entry, index: index, sourceID: sourceID, event: "readyPhotoBeforeOrderFront")
         return true
     }
 

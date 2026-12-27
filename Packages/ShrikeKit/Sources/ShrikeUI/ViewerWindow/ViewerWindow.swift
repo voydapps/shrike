@@ -152,8 +152,6 @@ public final class ViewerWindow: NSWindow {
     var backupStateGeneration: UInt64 = 0
     /// Bumps each time the displayed file is redrawn in place (tests).
     var redrawCount: UInt64 = 0
-    /// Steps of → and ← whose work has not begun.
-    var stepsWaiting = 0
     /// Names that were told as added and were not there when the folder was read.
     var missed: Set<String> = []
     /// Counts the folder reports; the last one looks after the picture.
@@ -161,6 +159,14 @@ public final class ViewerWindow: NSWindow {
     var isSettling = false
     /// Reports that took a name away; a reading that began before one is old.
     var leavings: UInt64 = 0
+    /// Paths of the photos that have left the list. A RAW that was a photo of its own is
+    /// one again when it comes back (Undo): no JPEG beside it takes it into its group.
+    var alone: Set<String> = []
+    /// A rename has left a sidecar, movie or RAW without its photo: later renames have the folder read.
+    var hasLooseFile = false
+    /// The watched folder, when it is read again as soon as Shrike's own work has ended
+    /// (`OrientationWrites.whenWorkEnds`).
+    var looksAgainIn: String?
     /// A picture read ahead before this moment can be an old one.
     var reportedAt: ReadMoment?
 #if DEBUG
@@ -181,6 +187,9 @@ public final class ViewerWindow: NSWindow {
     /// Runs inside a redraw after its decode and before the new pixels are applied
     /// (tests: lets a test close the window in that window of time).
     var redrawAfterDecodeForTesting: (@MainActor () async -> Void)?
+    /// The last moments before a photo is asked for, and before it or its stand-in is drawn.
+    enum PaintStep { case decode, standIn, photo }
+    var beforePaintForTesting: (@MainActor (PaintStep) async -> Void)?
 #endif
     /// The larger-texture fetch after the canvas grew.
     var textureRefetchTask: Task<Void, Never>?
@@ -298,10 +307,7 @@ public final class ViewerWindow: NSWindow {
             if let file = source as? FileImageSource { return ImageGroup(primary: file.url) }
             return ImageGroup(primary: URL(fileURLWithPath: "/shrike-source/\(source.id)"))
         })
-        self.navigation = NavigationController(
-            queue: services.makeDisplayDecodeQueue(),
-            thumbnailCache: services.thumbnailCache
-        )
+        self.navigation = NavigationController(queue: services.makeDisplayDecodeQueue())
         // Hand the list to the decode queue
         // BEFORE building the views (~70 ms), so the first decode runs
         // in parallel with them. The coalesced setNavigation below sends
@@ -502,19 +508,13 @@ public final class ViewerWindow: NSWindow {
         }
         contentRoot.onFilmstripJump = { [weak self] globalIndex in
             guard let self else { return }
-            guard let target = self.list[globalIndex], target.primary != self.displayedItem?.group.primary else { return }
+            // As every key does: a photo that slides in is there at once.
+            self.contentRoot.imageView.finishActiveSwipe()
+            // The photo of the cell, wherever the list has it now.
+            guard let index = self.contentRoot.filmstripFile(at: globalIndex).map({ self.list.index(of: $0) }) ?? globalIndex,
+                  let target = self.list[index], target.primary != self.displayedItem?.group.primary else { return }
             self.reviewDecisionSerial &+= 1
-            let wasEditing = self.contentRoot.isEditModeActive
-            let windowed = self.contentRoot.windowMode == .windowed
-            self.leaveEditModeThen(reason: .navigation) { [weak self] in
-                guard let self else { return }
-                guard let index = self.list.groups.firstIndex(where: { $0.primary == target.primary }) else {
-                    self.contentRoot.toast(ToastContent("That photo is no longer available."))
-                    return
-                }
-                self.coalesceNav { [weak self] in await self?.navigate(to: index) }
-                if wasEditing && windowed { self.reenterEditModeAfterNavigation() }
-            }
+            self.leaveEditModeAndGo(to: target)
         }
         // Filmstrip scroll-wheel scrub Positive delta =
         // advance, negative = retreat. Dispatched as one advance/retreat
@@ -522,6 +522,7 @@ public final class ViewerWindow: NSWindow {
         // pixels internally).
         contentRoot.onFilmstripScrub = { [weak self] delta in
             guard let self else { return }
+            self.contentRoot.imageView.finishActiveSwipe()
             self.reviewDecisionSerial &+= 1
             if self.contentRoot.isEditModeActive {
                 // A scrub is many small steps: ask once, then stop.
@@ -814,42 +815,20 @@ public final class ViewerWindow: NSWindow {
 
     // MARK: - Navigation
 
-    /// Kinds of nav a dispatch can request. Each resolves to an index + a
-    /// decode action — we handle the feedback pipeline (position overlay,
-    /// thumb bridge, spinner) uniformly for all of them.
-    private enum NavKind {
-        case jump(Int)
-        case advance
-        case retreat
-    }
-
-    public func navigate(to index: Int) async {
-        cancelFullResolution()
-        await navigateWithFeedback(.jump(index))
-    }
-
-    /// → or ←. The cursor moves when the work begins, a moment later: until
-    /// then the step counts, so that ← right after → is no end of the folder.
+    /// → or ←, past the end of the list to its other end.
     private func step(_ direction: Int) {
-        stepsWaiting += direction
-        coalesceNav { [weak self] in
-            self?.stepsWaiting -= direction
-            if direction > 0 { await self?.advance() } else { await self?.retreat() }
-        }
+        if let target = direction > 0 ? intent.advanceIntent() : intent.retreatIntent() { jump(to: target.index) }
     }
 
-    func advance() async {
-        cancelFullResolution()
-        await navigateWithFeedback(.advance)
-    }
-
-    func retreat() async {
-        cancelFullResolution()
-        await navigateWithFeedback(.retreat)
+    private func cancelNavigationPreviews() {
+        navigationPreviewGeneration &+= 1
+        embeddedPreviewTask?.cancel(); embeddedPreviewTask = nil
+        thumbnailBridgeTask?.cancel(); thumbnailBridgeTask = nil
     }
 
     /// Unified nav entry point that drives the layered feedback pipeline
-    /// around whichever DecodeQueue call the `kind` maps to:
+    /// around the decode. Keys, clicks and swipes come through `jump(to:)`, which moves
+    /// the cursor at once and cancels the navigation before:
     ///
     ///   1. Bump the feedback generation and show the position overlay
     ///      as soon as we know the target index.
@@ -869,13 +848,10 @@ public final class ViewerWindow: NSWindow {
     /// Errors still flow through `showDecodeError()`; the feedback
     /// state is reset to `.idle` on error so a subsequent nav starts
     /// fresh.
-    private func cancelNavigationPreviews() {
-        navigationPreviewGeneration &+= 1
-        embeddedPreviewTask?.cancel(); embeddedPreviewTask = nil
-        thumbnailBridgeTask?.cancel(); thumbnailBridgeTask = nil
-    }
-
-    private func navigateWithFeedback(_ kind: NavKind) async {
+    public func navigate(to index: Int) async {
+        // Cancelled: something newer has moved the cursor, perhaps in another list.
+        guard !Task.isCancelled else { return }
+        cancelFullResolution()
         guard !didTearDown else { return }
         cancelNavigationPreviews()
         _ = cancelEditLoad()
@@ -890,18 +866,11 @@ public final class ViewerWindow: NSWindow {
         //    during rapid-fire navigation because `NavigationController`
         //    only updates its cursor on decode success — and most
         //    decodes during a key-mash get cancelled.
-        let target: NavTarget?
-        switch kind {
-        case .jump(let i): target = intent.jumpIntent(to: i)
-        case .advance:     target = intent.advanceIntent()
-        case .retreat:     target = intent.retreatIntent()
-        }
-
-        guard let target else {
+        guard let target = intent.jumpIntent(to: index) else {
             // List empty or jump out of range — no overlay to show. Flow
             // into the decode path so the existing error handling reports
             // it consistently.
-            await performNavigationOnly(kind)
+            await performNavigationOnly(index)
             return
         }
 
@@ -970,11 +939,6 @@ public final class ViewerWindow: NSWindow {
         var cachedHit = handOver == .photo
         if !cachedHit { cachedHit = await navigation.cachedEntry(at: target.index) != nil }
         guard !Task.isCancelled, !didTearDown, previewGeneration == navigationPreviewGeneration else { return }
-        if handOver == .standIn || handOver == .nothing {
-            // The swipe's picture (thumbnail or empty canvas) is the new
-            // photo's: title, subtitle and inspector follow it now.
-            markDisplayed(target.index)
-        }
         if handOver == .standIn {
             // The thumbnail is already the current picture: no bridge
             // stand-in replaces it (both bridges check this phase).
@@ -1103,26 +1067,8 @@ public final class ViewerWindow: NSWindow {
                 )
                 return
             }
-            guard !Task.isCancelled, let self, !self.didTearDown else { return }
-            if self.feedbackState.shouldPaintThumb(generation: generation) {
-                self.contentRoot.setPlaceholderImage(
-                    preview,
-                    sourceID: thumbSource.id, readAt: reading
-                )
-                self.markDisplayed(thumbTargetIndex)
-                self.feedbackState.didPaintThumb(generation: generation)
-                self.contentRoot.clearCanvasDim()
-                self.contentRoot.showPreviewBadge()
-                ShrikeSignposts.thumbnail.event(
-                    "embeddedPreviewDone",
-                    "idx=\(thumbTargetIndex) painted=true size=\(preview.width)x\(preview.height)"
-                )
-            } else {
-                ShrikeSignposts.thumbnail.event(
-                    "embeddedPreviewSkipped",
-                    "idx=\(thumbTargetIndex) reason=superseded"
-                )
-            }
+            guard !Task.isCancelled, let self else { return }
+            self.paintStandIn(preview, of: thumbSource, readAt: reading, index: thumbTargetIndex, generation: generation, "embeddedPreviewDone")
         }
 
         // (b) ThumbnailCache bridge. We call the thumbnail cache
@@ -1181,38 +1127,11 @@ public final class ViewerWindow: NSWindow {
                 )
                 return
             }
-            guard !Task.isCancelled, let self, !self.didTearDown else { return }
-            if self.feedbackState.shouldPaintThumb(generation: generation) {
-                self.contentRoot.setPlaceholderImage(
-                    thumb,
-                    sourceID: thumbSource.id, readAt: reading
-                )
-                self.markDisplayed(thumbTargetIndex)
-                self.feedbackState.didPaintThumb(generation: generation)
-                // Thumb paint clears the canvas dim (the image canvas
-                // is now showing SOMETHING of the new target) but does
-                // NOT cancel the hairline progress fill. The full decode
-                // is still running and IS the event the bar is
-                // actually tracking; the thumb bridge is a separate
-                // layer. Cancelling the hairline here was the root
-                // cause of the "no bar at all during rapid
-                // nav" bug: every cached thumb paint fired within the
-                // 100 ms grace window and cancelled the pending show,
-                // so for burst navs the grace never fired.
-                self.contentRoot.clearCanvasDim()
-                // Surface the "PREVIEW" pill the same frame as the
-                // thumb paint so the user sees the cue from frame 0.
-                self.contentRoot.showPreviewBadge()
-                ShrikeSignposts.thumbnail.event(
-                    "bridgeFetchDone",
-                    "idx=\(thumbTargetIndex) painted=true"
-                )
-            } else {
-                ShrikeSignposts.thumbnail.event(
-                    "bridgeFetchSkipped",
-                    "idx=\(thumbTargetIndex) reason=superseded"
-                )
-            }
+            #if DEBUG
+            await self?.beforePaintForTesting?(.standIn)
+            #endif
+            guard !Task.isCancelled, let self else { return }
+            self.paintStandIn(thumb, of: thumbSource, readAt: reading, index: thumbTargetIndex, generation: generation, "bridgeFetchDone")
         }
 
         // 6. The actual decode. We funnel every nav kind through
@@ -1221,9 +1140,11 @@ public final class ViewerWindow: NSWindow {
         //    This keeps decode in lockstep with what the overlay is
         //    already showing — advance/retreat's modular arithmetic has
         //    already been applied above by the intent layer.
+        #if DEBUG
+        await beforePaintForTesting?(.decode)
+        #endif
         do {
             let entry = try await navigation.jumpEntry(to: target.index)
-            let (image, idx) = (entry.image, target.index)
             if Task.isCancelled { return }
             if feedbackState.shouldPaintFull(generation: generation) {
                 feedbackState.didPaintFull(generation: generation)
@@ -1233,11 +1154,7 @@ public final class ViewerWindow: NSWindow {
                 // are cheap no-ops if they never appeared (fast path).
                 contentRoot.clearCanvasDim()
                 contentRoot.completeHairlineIndicator()
-                await applyNavigated(
-                    image: image, index: idx,
-                    prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy,
-                    readAt: entry.readAt
-                )
+                await applyNavigated(entry, index: target.index)
             }
         } catch is CancellationError {
             // Supersession — a newer nav request is already in flight
@@ -1267,6 +1184,22 @@ public final class ViewerWindow: NSWindow {
                 "\(error.localizedDescription)"
             )
         }
+    }
+
+    /// Draws a stand-in for the photo at `index`, unless it comes too late.
+    private func paintStandIn(_ picture: CGImage, of source: any ImageSource, readAt: FileRead, index: Int, generation: UInt64, _ event: StaticString) {
+        let isWanted = !didTearDown && isListed(source.id, at: index) && feedbackState.shouldPaintThumb(generation: generation)
+        ShrikeSignposts.thumbnail.event(event, "idx=\(index) painted=\(isWanted)")
+        guard isWanted else { return }
+        contentRoot.setPlaceholderImage(picture, sourceID: source.id, readAt: readAt)
+        markDisplayed(index)
+        feedbackState.didPaintThumb(generation: generation)
+        // The canvas dim goes: the canvas shows something of the new photo. The hairline
+        // stays: it follows the full decode, which still runs. (Cancelled here, it was
+        // never seen in a run of fast key presses.)
+        contentRoot.clearCanvasDim()
+        // The "PREVIEW" pill comes in the same frame.
+        contentRoot.showPreviewBadge()
     }
 
     /// Race `DecodeTimePredictor` against the 100 ms grace timer. If the
@@ -1400,13 +1333,11 @@ public final class ViewerWindow: NSWindow {
 
     /// Fallback decode with no feedback layering (used when the target
     /// index is out of range so we can't set up a meaningful overlay).
-    private func performNavigationOnly(_ kind: NavKind) async {
+    private func performNavigationOnly(_ index: Int) async {
         do {
-            let index = if case .jump(let i) = kind { i } else { intent.currentIndex }
             let entry = try await navigation.jumpEntry(to: index)
             if Task.isCancelled { return }
-            await applyNavigated(image: entry.image, index: index, prepared: entry.prepared as? DisplayTexture,
-                                 resourceLease: entry.resourceLease, imageIsLazy: entry.imageIsLazy, readAt: entry.readAt)
+            await applyNavigated(entry, index: index)
         } catch is CancellationError {
             // Superseded by a newer nav — successor will paint.
             return
@@ -1464,26 +1395,37 @@ public final class ViewerWindow: NSWindow {
         }
     }
 
+    /// The picture read for `index` is still the one of that place. The list can
+    /// change while it is read (a photo is added before it): then another photo has
+    /// the place, and a picture drawn under its name would send Delete, Rename or a
+    /// rating to a photo that nobody sees. Ask in the turn that draws.
+    func isListed(_ sourceID: String, at index: Int) -> Bool { intent.sourceAt(index)?.id == sourceID }
+
     /// Shared post-navigation tail: pushes the new image into the content
     /// view, refreshes filmstrip neighbours, then surfaces the file-level
     /// metadata (path, EXIF via inspector, Live Photo companion detection,
     /// drag-out source URL).
-    private func applyNavigated(
-        image: CGImage, index: Int, prepared: DisplayTexture? = nil,
-        resourceLease: ImageResourceLease? = nil, imageIsLazy: Bool = false, readAt: FileRead
-    ) async {
-        let total = await navigation.count()
+    private func applyNavigated(_ entry: DecodedImage, index: Int) async {
+        #if DEBUG
+        await beforePaintForTesting?(.photo)
+        #endif
+        guard isListed(entry.sourceID, at: index) else {
+            // The change of the list asked for the photo again. If not, the decode
+            // queue had the list from before: it gets the new one.
+            if !Task.isCancelled { syncListKeepingDisplayed() }
+            return
+        }
         contentRoot.setImage(
-            image, index: index, total: total,
-            sourceID: intent.sourceAt(index)?.id,
-            prepared: prepared, resourceLease: resourceLease, imageIsLazy: imageIsLazy, readAt: readAt
+            entry.image, index: index, total: list.count, sourceID: entry.sourceID,
+            prepared: entry.prepared as? DisplayTexture, resourceLease: entry.resourceLease,
+            imageIsLazy: entry.imageIsLazy, readAt: entry.readAt
         )
         markDisplayed(index)
         await updateFilmstrip(centeredOn: index)
 
-        let url = await currentFileURL()
+        let url = displayedItem?.shownURL
         contentRoot.setCurrentURL(url)
-        contentRoot.histogramImageShown(image, url: url)
+        contentRoot.histogramImageShown(entry.image, url: url)
         refreshInspectorFileState()
     }
 
@@ -1705,6 +1647,21 @@ public final class ViewerWindow: NSWindow {
         }
     }
 
+    /// Asks about an open edit, then shows `target`, wherever the list has it then; in a
+    /// window the edit goes on with that photo.
+    private func leaveEditModeAndGo(to target: ImageGroup) {
+        let editsOn = contentRoot.isEditModeActive && contentRoot.windowMode == .windowed
+        leaveEditModeThen(reason: .navigation) { [weak self] in
+            guard let self else { return }
+            guard let index = self.list.groups.firstIndex(where: { $0.primary == target.primary }) else {
+                self.contentRoot.toast(ToastContent("That photo is no longer available."))
+                return
+            }
+            self.jump(to: index)
+            if editsOn { self.reenterEditModeAfterNavigation() }
+        }
+    }
+
     internal func dispatch(_ action: ViewerAction) {
         if action == .slideshow { reviewDecisionSerial &+= 1 }
         if Self.leavesPhoto(action), !reviewAutomaticMove { reviewDecisionSerial &+= 1 }
@@ -1734,16 +1691,7 @@ public final class ViewerWindow: NSWindow {
             default: return
             }
             guard let target = list[targetIndex], target.primary != displayedItem?.group.primary else { return }
-            let windowed = contentRoot.windowMode == .windowed
-            leaveEditModeThen(reason: .navigation) { [weak self] in
-                guard let self else { return }
-                guard let index = self.list.groups.firstIndex(where: { $0.primary == target.primary }) else {
-                    self.contentRoot.toast(ToastContent("That photo is no longer available."))
-                    return
-                }
-                self.coalesceNav { [weak self] in await self?.navigate(to: index) }
-                if windowed { self.reenterEditModeAfterNavigation() }
-            }
+            leaveEditModeAndGo(to: target)
             return
         }
         switch action {
@@ -1754,13 +1702,9 @@ public final class ViewerWindow: NSWindow {
             if handleEdgeOfFolder(.previous) { return }
             step(-1)
         case .firstImage:
-            coalesceNav { [weak self] in await self?.navigate(to: 0) }
+            jump(to: 0)
         case .lastImage:
-            coalesceNav { [weak self] in
-                guard let self else { return }
-                let last = await self.navigation.count() - 1
-                if last >= 0 { await self.navigate(to: last) }
-            }
+            jump(to: list.count - 1)
         // Zoom scales are pixel percent: 1.0 = one image pixel per screen
         // pixel. Anchor: the pointer when it is over the
         // image, else the view centre.

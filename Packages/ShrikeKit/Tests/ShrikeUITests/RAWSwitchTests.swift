@@ -163,11 +163,11 @@ final class RAWSwitchTests: XCTestCase {
         window.perform(.toggleRAWFile)
         let on = await waitUntil { window.displayedItem?.shownURL == raw }
         XCTAssertTrue(on)
-        await window.advance()
+        window.dispatch(.nextImage)
         let moved = await waitUntil { window.displayedItem?.group.primary == single.primary }
         XCTAssertTrue(moved)
         XCTAssertFalse(window.canPerform(.toggleRAWFile), "a single file has no RAW to switch to")
-        await window.retreat()
+        window.dispatch(.prevImage)
         let back = await waitUntil { window.displayedItem?.group.primary == pair.primary }
         XCTAssertTrue(back)
         XCTAssertEqual(window.displayedItem?.shownURL, pair.primary, "shows the JPEG again")

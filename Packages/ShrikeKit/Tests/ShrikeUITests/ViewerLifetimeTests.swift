@@ -100,7 +100,10 @@ final class ViewerLifetimeTests: XCTestCase {
 
     // MARK: Tests
 
-    func testClosedViewerReleasesWindowQueueAndTextures() async throws {
+    func testClosedViewerReleasesWindowQueueAndTextures() throws {
+        try runWithoutXCTestEventPump { try await self.closedViewerReleasesWindowQueueAndTextures() }
+    }
+    private func closedViewerReleasesWindowQueueAndTextures() async throws {
         let urls = try (0..<5).map { try writeJPEG("p\($0).jpg", gray: 0.1 + CGFloat($0) * 0.15) }
         let services = try services()
 
@@ -180,11 +183,14 @@ final class ViewerLifetimeTests: XCTestCase {
     /// Four windows open, three closed: memory falls back to about one
     /// window's working set. Wait for actual queue/cache teardown and
     /// report tracked resource snapshots alongside the process footprint.
-    func testClosingWindowsReturnsMemory() async throws {
+    func testClosingWindowsReturnsMemory() throws {
+        try runWithoutXCTestEventPump(timeout: 900) { try await self.closingWindowsReturnsMemory() }
+    }
+    private func closingWindowsReturnsMemory() async throws {
         let services = try services()
         var windows: [ViewerWindow] = []
         // Weak twins of the four viewers, for the report if the last check fails on the
-        // GitHub runner (a closed viewer that is still alive there; the holder is unknown).
+        // GitHub runner (a closed viewer that is still alive there; see ClosedViewerReport).
         var weakWindows: [WeakBox<ViewerWindow>] = []
         var closedParts: [ClosedViewerParts] = []
         // Observed: alone in a fresh process the final check timed out at ~9.5 MiB
@@ -268,7 +274,7 @@ final class ViewerLifetimeTests: XCTestCase {
                 <= resourcesBefore.uniqueRetainedBytes + 8 * 1_048_576
         }
         // Strict everywhere except the GitHub runner, where this last check fails now and
-        // then and never on the Mac (holder unknown): there it is an expected failure, and the
+        // then and never on the Mac (see ClosedViewerReport): there it is an expected failure, and the
         // report below says which viewers are still alive. Every check above stays strict.
         if !allClosed {
             let message = "tracked image resources remain after every viewer closed: \(ImageResourceBudget.shared.snapshot().uniqueRetainedBytes) (baseline before the test: \(resourcesBefore.uniqueRetainedBytes), with four open: \(resourcesWithFour.uniqueRetainedBytes))"

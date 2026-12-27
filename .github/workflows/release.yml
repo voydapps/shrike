@@ -33,7 +33,7 @@ jobs:
       matrix:
         run: [1, 2, 3]
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 115
     permissions:
       contents: read
     env:
@@ -68,7 +68,7 @@ jobs:
         timeout-minutes: 5
         run: python3 Scripts/tests/test-quit-shrike.py
       - name: Full SwiftPM run ${{ matrix.run }} on the exact tag commit
-        timeout-minutes: 40
+        timeout-minutes: 75
         run: python3 Scripts/release-gate.py "$TAG" --test-run ${{ matrix.run }}
       - name: Collect crash reports
         if: always()

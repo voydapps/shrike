@@ -5,7 +5,15 @@
 //  Shared by the tests that check a closed viewer is released
 //  (EditTransitionTests, ViewerLifetimeTests): a state report and a
 //  `leaks --traceTree` of a viewer that is still alive, and the
-//  report-only form for the CI runner on GitHub, where the holder is unknown.
+//  report-only form for the CI runner on GitHub.
+//
+//  The holder seen there, and once on the Mac (2026-12-27), was XCTest itself: the
+//  method-long autorelease pool in which it waits for an `async` test method and takes
+//  the app's events (see PumpFreeTestRunner.swift). Its marks in a report: retainCount
+//  of 7 to 11, and `@autoreleasepool content … __strong` among the direct referrers.
+//  `NSApplication._previousKeyWindowX` and `NSDragDestination._window` are in the tree of
+//  every viewer that is alive and name no holder. The tests that check a release run
+//  outside XCTest's waiter now; one that still fails has a holder nobody knows yet.
 //
 
 import AppKit
