@@ -23,9 +23,15 @@ final class NameAndPictureTests: XCTestCase {
     private var dir: URL!
     private var trash: URL!
     private var store: BackupStore!
+    /// One for every window and rating write of a test, as the app has one: two connections to one database can
+    /// refuse each other's commit as "locked". The database is the test's own, so no earlier test is at it.
+    private var shared: ShrikeServices!
 
     override func setUp() async throws {
         root = TestScratch.directory.appendingPathComponent("names-\(UUID().uuidString)", isDirectory: true)
+        // Not under `root`: a closed window can still be reading when the test ends.
+        let own = TestScratch.directory.appendingPathComponent("names-services-\(UUID().uuidString)", isDirectory: true)
+        shared = .makeDefault(storagePaths: .init(applicationSupport: own, caches: own, fallbackDirectory: own))
         ViewerWindow.orientationWriteDelay = .seconds(120)   // only an early write turns a file
         CompareWindow.presentsWindows = false
         try newFolder()
@@ -36,6 +42,7 @@ final class NameAndPictureTests: XCTestCase {
         CompareWindow.current?.close()
         CompareWindow.presentsWindows = true
         try? FileManager.default.removeItem(at: root)
+        shared = nil
     }
 
     /// Fresh folders for each case.
@@ -78,7 +85,7 @@ final class NameAndPictureTests: XCTestCase {
     }
 
     private func services() -> ShrikeServices {
-        var services = ShrikeServices.makeDefault()
+        var services = shared!
         services.backupStore = store
         return services
     }

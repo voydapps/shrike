@@ -23,6 +23,9 @@ final class BrowserListedPhotoTests: XCTestCase {
     private var target: URL!
     private var trash: URL!
     private var store: BackupStore!
+    /// One for every window and rating write of a test, as the app has one: two connections to one database can
+    /// refuse each other's commit as "locked". The database is the test's own, so no earlier test is at it.
+    private var services: ShrikeServices!
 
     override func setUp() async throws {
         root = TestScratch.directory.appendingPathComponent("listed-\(UUID().uuidString)", isDirectory: true)
@@ -31,12 +34,17 @@ final class BrowserListedPhotoTests: XCTestCase {
         trash = root.appendingPathComponent("FakeTrash", isDirectory: true)
         for folder in [dir!, target!, trash!] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         store = BackupStore(root: root.appendingPathComponent("Backups", isDirectory: true))
+        // Not under `root`: a closed window can still be reading when the test ends.
+        let own = TestScratch.directory.appendingPathComponent("listed-services-\(UUID().uuidString)", isDirectory: true)
+        services = .makeDefault(storagePaths: .init(applicationSupport: own, caches: own, fallbackDirectory: own))
+        services.backupStore = store
         ViewerWindow.orientationWriteDelay = .seconds(120)   // only an early write turns a file
     }
 
     override func tearDown() async throws {
         ViewerWindow.orientationWriteDelay = .milliseconds(500)
         try? FileManager.default.removeItem(at: root)
+        services = nil
     }
 
     private func ops() -> FileOps {
@@ -50,8 +58,6 @@ final class BrowserListedPhotoTests: XCTestCase {
 
     /// A Browser that hears nothing of its folder, as on a network share without reports.
     private func opened(_ folder: URL? = nil, count: Int) async -> BrowserWindowController {
-        var services = ShrikeServices.makeDefault()
-        services.backupStore = store
         let browser = BrowserWindowController(services: services, initialFolder: folder ?? dir)
         browser.fileOps = ops()
         browser.transfers.slots = DestinationSlots(defaults: makeTestDefaults())
@@ -331,7 +337,7 @@ final class BrowserListedPhotoTests: XCTestCase {
 
     /// Each of these leaves the photo the photo that is listed, and no report has come.
     func testAnOrdinaryTurnOrDeleteIsNeverRefused() async throws {
-        let store = store!, rotator = LosslessRotator(backupStore: store), ratings = ShrikeServices.makeDefault().metadataStore
+        let store = store!, rotator = LosslessRotator(backupStore: store), ratings = services.metadataStore
         func batch(_ a: URL, undoes: Bool = false) async throws {
             let runner = BatchRunner(fileOps: ops(), backups: store)
             var result: BatchResult?
@@ -429,8 +435,6 @@ final class BrowserListedPhotoTests: XCTestCase {
 
     /// Saved in edit mode in a viewer.
     private func save(_ url: URL) async throws {
-        var services = ShrikeServices.makeDefault()
-        services.backupStore = store
         let editor = ViewerWindow(groups: [ImageGroup(primary: url)], startIndex: 0, services: services)
         defer { editor.close() }
         await wait { editor.navCoalescer.isIdle && editor.displayedItem?.group.primary == url && editor.imageViewForTesting.showsPhotoNotStandIn }

@@ -23,6 +23,9 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     private var target: URL!
     private var trash: URL!
     private var store: BackupStore!
+    /// One for every window and rating write of a test, as the app has one: two connections to one database can
+    /// refuse each other's commit as "locked". The database is the test's own, so no earlier test is at it.
+    private var shared: ShrikeServices!
     private weak var lastViewer: ViewerWindow?
     private weak var lastBrowser: BrowserWindowController?
 
@@ -33,6 +36,9 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         trash = root.appendingPathComponent("FakeTrash", isDirectory: true)
         for folder in [dir!, target!, trash!] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         store = BackupStore(root: root.appendingPathComponent("Backups", isDirectory: true))
+        // Not under `root`: a closed window can still be reading when the test ends.
+        let own = TestScratch.directory.appendingPathComponent("turn-follows-services-\(UUID().uuidString)", isDirectory: true)
+        shared = .makeDefault(storagePaths: .init(applicationSupport: own, caches: own, fallbackDirectory: own))
         ViewerWindow.orientationWriteDelay = .seconds(120)   // only an early write turns a file
         // The viewers have not heard of a move: a real report of the folder, sooner or
         // later, would take the photo off their list, and there is nothing to turn.
@@ -43,6 +49,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         ViewerWindow.orientationWriteDelay = .milliseconds(500)
         ViewerWindow.watchFoldersForTesting = true
         try? FileManager.default.removeItem(at: root)
+        shared = nil
     }
 
     @discardableResult
@@ -72,7 +79,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     }
 
     private func services() -> ShrikeServices {
-        var services = ShrikeServices.makeDefault()
+        var services = shared!
         services.backupStore = store
         return services
     }
