@@ -65,7 +65,7 @@ final class SpeedBenchTests: XCTestCase {
         var rows: [(String, Double)] = []
 
         var t = DispatchTime.now()
-        let services = ShrikeServices.makeDefault()
+        let services = ShrikeServices.makeDefault(storagePaths: .defaults)      // the next row opens this database again
         rows.append(("ShrikeServices.makeDefault (first, fresh DB)", ms(t)))
 
         let dbURL = ShrikeDataPaths.applicationSupport.appendingPathComponent("metadata.sqlite")

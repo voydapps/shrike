@@ -1,7 +1,7 @@
 import XCTest
 import CoreGraphics
 import ImageIO
-import ShrikeCore
+@testable import ShrikeCore
 @testable import ShrikeUI
 
 final class DefaultServiceFallbackTests: XCTestCase {
@@ -45,6 +45,8 @@ final class DefaultServiceFallbackTests: XCTestCase {
             let futureImage = root.appendingPathComponent("absent-future-photo.jpg")
             try await store.setRating(4, for: image)
             try await store.setFlag(true, for: image)
+            // Two stores on one file take turns: each ends its background work before the other goes on.
+            await store.waitForProof()
             let fallback = try MetadataStore(databaseURL: paths.metadataFallback, writeFileAttributes: { false })
             let fallbackRecords = try await fallback.recordsStrict(for: [image])
             XCTAssertEqual(fallbackRecords[image], FileRecord(rating: 4, flagged: true))
@@ -62,10 +64,12 @@ final class DefaultServiceFallbackTests: XCTestCase {
             XCTAssertEqual(result.metadataCount, 1)
             XCTAssertTrue(store.isPersistent)
             XCTAssertNil(store.openError)
+            await store.waitForProof()
             let reopened = try MetadataStore(databaseURL: paths.metadata, writeFileAttributes: { false })
             let records = try await reopened.recordsStrict(for: [image])
             XCTAssertEqual(records, fallbackRecords)
             try await store.setRating(2, for: futureImage)
+            await store.waitForProof()
             let durableRating = try await reopened.rating(for: futureImage)
             XCTAssertEqual(durableRating, 2)
             await services.thumbnailCache.waitForPendingDiskWrites()
@@ -142,6 +146,7 @@ final class DefaultServiceFallbackTests: XCTestCase {
             let result = try await store.retryPersistentStore()
             XCTAssertEqual(result.metadataCount, 1)
             XCTAssertTrue(store.isPersistent)
+            await store.waitForProof()
             let reopened = try MetadataStore(databaseURL: paths.metadata, writeFileAttributes: { false })
             let records = try await reopened.recordsStrict(for: [image])
             XCTAssertEqual(records[image], FileRecord(rating: 5, flagged: true))

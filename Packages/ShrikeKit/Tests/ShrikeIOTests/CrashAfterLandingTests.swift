@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import GRDB
 import os
 @testable import ShrikeCore
 @testable import ShrikeIO
@@ -20,7 +21,10 @@ final class CrashAfterLandingTests: XCTestCase {
 
     private var db: URL { tmp.url.appendingPathComponent("db/m.sqlite") }
     private func metadata(_ url: URL? = nil) throws -> MetadataStore { try MetadataStore(databaseURL: url ?? db, writeFileAttributes: { false }) }
-    private func aside() throws -> Int { try DatabaseCount.setAside(in: db) }
+    /// Through the store's own connection: it can still be writing in the background.
+    private func aside(_ store: MetadataStore) async throws -> Int {
+        try await store.readOnlyAccess { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM set_aside") ?? -1 }
+    }
 
     private enum Way: CaseIterable { case copy, moveAcross, moveOnOneDisk }
 
@@ -60,7 +64,8 @@ final class CrashAfterLandingTests: XCTestCase {
             for (replace, samePhoto) in [(false, false), (true, false), (true, true)] {
                 let label = "\(way), replace \(replace), same photo \(samePhoto)"
                 try? FileManager.default.removeItem(at: db)
-                let (last, crashed, _) = try await run(way, replace: replace, metadata: try metadata(), crashAt: .place, samePhoto: samePhoto)
+                let store = try metadata()
+                let (last, crashed, _) = try await run(way, replace: replace, metadata: store, crashAt: .place, samePhoto: samePhoto)
                 XCTAssertTrue(last.failures.isEmpty, label)
                 let relaunched = try metadata(crashed)
                 for (name, want) in [("x.jpg", 4), ("x.ORF", 2)] {
@@ -68,6 +73,8 @@ final class CrashAfterLandingTests: XCTestCase {
                     let now = await relaunched.records(for: [url])[url]?.rating
                     XCTAssertEqual(now, want, "\(label): \(name)")
                 }
+                // The next round puts new files in the place of both.
+                await store.waitForProof(); await relaunched.waitForProof()
             }
         }
     }
@@ -80,16 +87,19 @@ final class CrashAfterLandingTests: XCTestCase {
                 let store = try metadata()
                 let (last, _, ops) = try await run(way, replace: false, metadata: store, crashAt: .place, fail: fail)
                 XCTAssertEqual(last.failures.count, fail ? 1 : 0)
-                XCTAssertEqual(try aside(), 0, "\(way), failed \(fail)")
+                let left = try await aside(store)
+                XCTAssertEqual(left, 0, "\(way), failed \(fail)")
                 let there = (fail ? tmp.url.appendingPathComponent("src") : dest!).appendingPathComponent("x.jpg")
                 var now = await store.records(for: [there])[there]?.rating
                 XCTAssertEqual(now, 4, "\(way), failed \(fail)")
-                guard !fail else { continue }
+                guard !fail else { await store.waitForProof(); continue }      // the next round has a new file there
                 _ = try await ops.undo(last.receipt)
-                XCTAssertEqual(try aside(), 0, "\(way), undone")
+                let leftOfUndo = try await aside(store)
+                XCTAssertEqual(leftOfUndo, 0, "\(way), undone")
                 let back = tmp.url.appendingPathComponent("src/x.jpg")
                 now = await store.records(for: [back])[back]?.rating
                 XCTAssertEqual(now, 4, "\(way), undone")
+                await store.waitForProof()
             }
         }
     }
@@ -106,11 +116,7 @@ final class CrashAfterLandingTests: XCTestCase {
                 let now = await store.records(for: [url])[url]?.rating
                 XCTAssertEqual(now, 5, "\(way): \(name)")
             }
+            await store.waitForProof()          // the next round has a new file there
         }
     }
-}
-
-import GRDB
-private enum DatabaseCount {
-    static func setAside(in db: URL) throws -> Int { try DatabaseQueue(path: db.path).read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM set_aside") ?? -1 } }
 }

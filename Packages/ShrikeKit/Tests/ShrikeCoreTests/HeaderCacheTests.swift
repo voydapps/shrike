@@ -95,8 +95,7 @@ final class HeaderCacheTests: XCTestCase {
         let hit = await store.cachedHeaders(for: [photo: date])
         XCTAssertEqual(hit[photo]?.pixelHeight, 2)
 
-        let q = try DatabaseQueue(path: dbURL.path)
-        let applied = try await q.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
+        let applied = try await store.readOnlyAccess { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
         XCTAssertTrue(applied.contains("v5-header-cache"))
     }
 }

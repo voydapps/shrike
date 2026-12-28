@@ -21,10 +21,13 @@ final class MetadataRecoveryTests: XCTestCase {
         let outcome = try await store.retryPersistentStore()
         XCTAssertEqual(outcome.metadataCount, 1)
         XCTAssertTrue(store.isPersistent); XCTAssertNil(store.openError)
+        // Two stores on one file take turns: each ends its background work before the other goes on.
+        await store.waitForProof()
         let reopened = try MetadataStore(databaseURL: primary, writeFileAttributes: { false })
         let after = try await reopened.recordsStrict(for: [image])
         XCTAssertEqual(after, before)
         try await store.setRating(2, for: image)
+        await store.waitForProof()
         let actual = try await reopened.rating(for: image)
         XCTAssertEqual(actual, 2, "the same service object must now write the durable database")
     }
@@ -37,6 +40,7 @@ final class MetadataRecoveryTests: XCTestCase {
         let a = tmp.url.appendingPathComponent("a.jpg"), b = tmp.url.appendingPathComponent("b.jpg")
         try await durable.setRatings([a: 5, b: 5]); try await durable.setFlag(true, for: b)
         try await session.setRatings([a: 1, b: 0]); try await session.setFlag(false, for: b)
+        await durable.waitForProof(); await session.waitForProof()
         let primaryDB = try DatabaseQueue(path: primary.path), fallbackDB = try DatabaseQueue(path: fallback.path)
         try await primaryDB.write { db in try db.execute(sql: "UPDATE file_metadata SET updated_at=100") }
         try await fallbackDB.write { db in

@@ -8,7 +8,7 @@
 
 import XCTest
 import os
-import ShrikeCore
+@testable import ShrikeCore
 @testable import ShrikeIO
 
 final class RenameRecoveryEvidenceTests: XCTestCase {
@@ -18,13 +18,18 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
     var backupRoot: URL { tmp.url.appendingPathComponent("Backups") }
 
     override func setUp() { super.setUp(); tmp = IOTempDir("RenameRecoveryEvidence") }
-    override func tearDown() { tmp.cleanup(); super.tearDown() }
+    override func tearDown() { launched = []; tmp.cleanup(); super.tearDown() }
 
     private func store() -> BackupStore {
         BackupStore(root: backupRoot, retentionDays: { 30 }, maxBytes: { 0 }, now: { Date() })
     }
-    private func metadata() throws -> MetadataStore {
-        try MetadataStore(databaseURL: dbURL, writeFileAttributes: { false })
+    /// The stores of this test so far. One still writes in the background after its last call returned, and SQLite
+    /// refuses a second connection to the file meanwhile ("database is locked"): a new launch waits for that.
+    private var launched: [MetadataStore] = []
+    private func metadata() async throws -> MetadataStore {
+        for earlier in launched { await earlier.waitForProof() }
+        launched.append(try MetadataStore(databaseURL: dbURL, writeFileAttributes: { false }))
+        return launched[launched.count - 1]
     }
 
     private struct Setup {
@@ -37,7 +42,7 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
     private func twoPhotosWithBStaged(stampB: Bool = true) async throws -> Setup {
         let a = try tmp.file("a.jpg", "photo A", in: "cam")
         let b = try tmp.file("b.jpg", "photo B is different", in: "cam")
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         let ra = try await s.backup(a, reason: .save); await s.noteWritten(a)
         let rb = try await s.backup(b, reason: .save)
         if stampB { await s.noteWritten(b) }          // every chain written by 0.2.32 has no stamp
@@ -55,7 +60,7 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
         setup.journal.write(RenameJournalEntry(
             id: UUID(), created: .distantPast,
             moves: [.init(original: setup.b.path, temporary: setup.btmp.path, final: final?.path)], pid: 999_999))
-        let ops = FileOps(metadata: try metadata(), backups: store(), watchers: nil)
+        let ops = FileOps(metadata: try await metadata(), backups: store(), watchers: nil)
         return await ops.recoverRenames(journal: setup.journal, startedBefore: Date().addingTimeInterval(10))
     }
 
@@ -65,7 +70,7 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
     /// `btmp -> a` and before its bookkeeping. B's history belongs at `a`; A's stays at `b`.
     func testSwapRecoveryGivesEachPhotoItsOwnHistoryAndRating() async throws {
         let setup = try await twoPhotosWithBStaged()
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         try FileManager.default.moveItem(at: setup.a, to: setup.b)            // A takes b's old name ...
         await s.rekey(from: setup.a, to: setup.b)
         try await m.transfer(from: setup.a, to: setup.b, mode: .move)
@@ -85,7 +90,7 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
     /// Route 2: the user deleted B's temp file in Finder; a different photo (A) sits at B's old name.
     func testADifferentPhotoAtTheOldNameKeepsItsHistoryAndBsHistoryIsParkedAndCounted() async throws {
         let setup = try await twoPhotosWithBStaged()
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         try FileManager.default.moveItem(at: setup.a, to: setup.b)            // A sits at b.jpg
         await s.rekey(from: setup.a, to: setup.b)
         try await m.transfer(from: setup.a, to: setup.b, mode: .move)
@@ -108,7 +113,7 @@ final class RenameRecoveryEvidenceTests: XCTestCase {
     /// is guarded by that path, not put on the clock, and nothing of A is touched.
     func testAnUnstampedChainOfALivePhotoIsGuardedByItsFinalNameNotPutOnTheClock() async throws {
         let setup = try await twoPhotosWithBStaged(stampB: false)
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         try FileManager.default.moveItem(at: setup.a, to: setup.b)
         await s.rekey(from: setup.a, to: setup.b)
         try await m.transfer(from: setup.a, to: setup.b, mode: .move)

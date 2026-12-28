@@ -76,9 +76,8 @@ final class MetadataFieldMutationTests: XCTestCase {
         try await store.setRating(4, for: b)
         try await store.setFlag(true, for: b)
         let before = try await store.recordsStrict(for: [a, b])
-        let db = try DatabaseQueue(path: databaseURL.path)
         let failingKey = try MetadataStore.key(for: b)
-        try await db.write { database in
+        try await store.writer.write { database in
             try database.execute(sql: """
                 CREATE TRIGGER reject_last_file BEFORE UPDATE ON file_metadata
                 WHEN NEW.path = '\(failingKey.replacingOccurrences(of: "'", with: "''"))'
@@ -106,8 +105,7 @@ final class MetadataFieldMutationTests: XCTestCase {
         let store = try MetadataStore(databaseURL: databaseURL, writeFileAttributes: { false })
         let a = try fixture(tmp, "a.jpg")
         FileAttributes.setRating(2, at: a)
-        let db = try DatabaseQueue(path: databaseURL.path)
-        try await db.write { try $0.execute(sql: "DROP TABLE file_metadata") }
+        try await store.writer.write { try $0.execute(sql: "DROP TABLE file_metadata") }
         do { _ = try await store.recordsStrict(for: [a]); XCTFail("failed DB query must throw") }
         catch is DatabaseError {}
         let fallback = await store.records(for: [a])

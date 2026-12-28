@@ -249,8 +249,7 @@ final class MetadataStoreTests: XCTestCase {
         try await store.rekey(from: photo, to: tmp.url.appendingPathComponent("moved.jpg"))
         let rm = try await store.rating(for: tmp.url.appendingPathComponent("moved.jpg"))
         XCTAssertEqual(rm, 5)
-        let q = try DatabaseQueue(path: dbURL.path)
-        let hasTags = try await q.read { try $0.tableExists("file_tags") }
+        let hasTags = try await store.readOnlyAccess { try $0.tableExists("file_tags") }
         XCTAssertFalse(hasTags)
     }
 
@@ -394,8 +393,7 @@ final class MetadataStoreTests: XCTestCase {
         let f = try await store.isFlagged(photo)
         XCTAssertEqual(r, 4)
         XCTAssertTrue(f)
-        let q = try DatabaseQueue(path: dbURL.path)
-        let n = try await q.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM file_metadata") }
+        let n = try await store.readOnlyAccess { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM file_metadata") }
         XCTAssertEqual(n, 1)
     }
 

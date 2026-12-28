@@ -22,15 +22,20 @@ final class BatchRenameReplaceUndoTests: XCTestCase {
         root = TestScratch.directory.appendingPathComponent("BatchRenameReplace-\(UUID().uuidString)", isDirectory: true)
         for d in ["src", "_trash", "_db"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
     }
-    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { launched = []; try? FileManager.default.removeItem(at: root) }
 
     private func store() -> BackupStore {
         let clock = self.clock
         return BackupStore(root: root.appendingPathComponent("Backups"), retentionDays: { 30 },
                            maxBytes: { 0 }, now: { clock.withLock { $0 } })
     }
-    private func metadata() throws -> MetadataStore {
-        try MetadataStore(databaseURL: root.appendingPathComponent("_db/meta.sqlite"), writeFileAttributes: { false })
+    /// The stores of this test so far. One still writes in the background after its last call returned, and SQLite
+    /// refuses a second connection to the file meanwhile ("database is locked"): a new launch waits for that.
+    private var launched: [MetadataStore] = []
+    private func metadata() async throws -> MetadataStore {
+        for earlier in launched { await earlier.waitForProof() }
+        launched.append(try MetadataStore(databaseURL: root.appendingPathComponent("_db/meta.sqlite"), writeFileAttributes: { false }))
+        return launched[launched.count - 1]
     }
 
     private struct Fixture {
@@ -40,7 +45,7 @@ final class BatchRenameReplaceUndoTests: XCTestCase {
     }
 
     private func fixture(noTrash: Bool) async throws -> Fixture {
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         let victim = root.appendingPathComponent("src/target.jpg"), a = root.appendingPathComponent("src/a.jpg")
         try Data("victim v0".utf8).write(to: victim)
         let rv0 = try await s.backup(victim, reason: .save)

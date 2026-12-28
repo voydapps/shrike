@@ -19,8 +19,10 @@ final class MetadataSameFileTests: XCTestCase {
 
     private func url(_ name: String) -> URL { dir.appendingPathComponent(name) }
 
-    private func makeStore(attributes: Bool = false) throws -> MetadataStore {
-        try MetadataStore(databaseURL: url("m.sqlite"), writeFileAttributes: { attributes })
+    /// A test that needs several stores gives each its own `database`: a store still writes what it learned about
+    /// the photos after the last call returned, and another connection to its file is then refused as "locked".
+    private func makeStore(attributes: Bool = false, database: String = "m") throws -> MetadataStore {
+        try MetadataStore(databaseURL: url(database + ".sqlite"), writeFileAttributes: { attributes })
     }
 
     /// A new file at `target` (new inode). `taken` is the EXIF capture time;
@@ -58,8 +60,9 @@ final class MetadataSameFileTests: XCTestCase {
         await store.records(for: [target])[target]!
     }
 
-    private func rowCount() throws -> Int {
-        try DatabaseQueue(path: url("m.sqlite").path).read {
+    /// Through the store's own connection.
+    private func rowCount(_ store: MetadataStore) async throws -> Int {
+        try await store.readOnlyAccess {
             try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM file_metadata")!
         }
     }
@@ -208,7 +211,7 @@ final class MetadataSameFileTests: XCTestCase {
 
     func testUnratedSourceClearsAStaleTargetRow() async throws {
         for mode in [TransferMode.copy, .move] {
-            let store = try makeStore(attributes: true)
+            let store = try makeStore(attributes: true, database: "\(mode)")
             let old = url("old-\(mode).jpg"), source = url("new-\(mode).jpg")
             try shoot(old, taken: first, day: 1)
             try await rate(store, old)
@@ -246,7 +249,7 @@ final class MetadataSameFileTests: XCTestCase {
     /// The grid can read the stars after the Replace began and before the new file is there.
     func testAReadDuringAReplaceDoesNotGiveTheStarsToTheNewPhoto() async throws {
         for mode in [TransferMode.copy, .move] {
-            let store = try makeStore()
+            let store = try makeStore(database: "\(mode)")
             let victim = url("v-\(mode).jpg"), source = url("s-\(mode).jpg"), backup = url("b-\(mode).jpg")
             try shoot(victim, taken: nil, exposure: nil, day: 1)
             try await rate(store, victim)
@@ -338,7 +341,8 @@ final class MetadataSameFileTests: XCTestCase {
         try await store.rekey(from: temp, to: photo)
         let now = await record(store, photo)
         XCTAssertEqual(now, rated)
-        XCTAssertEqual(try rowCount(), 1)
+        let rows = try await rowCount(store)
+        XCTAssertEqual(rows, 1)
     }
 
     func testTargetRowStaysWhileNothingIsAtThatPath() async throws {
@@ -348,7 +352,8 @@ final class MetadataSameFileTests: XCTestCase {
         try await rate(store, photo)
         try FileManager.default.removeItem(at: photo)
         try await store.rekey(from: url("gone.jpg"), to: photo)
-        XCTAssertEqual(try rowCount(), 1)
+        let rows = try await rowCount(store)
+        XCTAssertEqual(rows, 1)
     }
 
     // MARK: - Twins: one path, one size, one date
@@ -400,7 +405,7 @@ final class MetadataSameFileTests: XCTestCase {
             XCTAssertEqual(now.rating, stars)
         }
         try await store.willReplace(photo)
-        let rows = try await DatabaseQueue(path: url("m.sqlite").path).read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM set_aside") }
+        let rows = try await store.readOnlyAccess { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM set_aside") }
         XCTAssertEqual(rows, 1)
     }
 
@@ -415,6 +420,7 @@ final class MetadataSameFileTests: XCTestCase {
         try await rate(store, source)
         try FileManager.default.copyItem(at: source, to: hidden)
         try await store.willArrive(hidden, withStarsOf: source, at: place)
+        await store.waitForProof()                  // the second store opens the same database
         let relaunched = try makeStore()
         try shoot(place, taken: first, day: 1)
         try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 1_500_000_000)], ofItemAtPath: place.path)
@@ -434,7 +440,7 @@ final class MetadataSameFileTests: XCTestCase {
     /// A tool that corrects the camera clock writes a new file.
     func testATimeShiftToolKeepsTheRating() async throws {
         for attributes in [false, true] {
-            let store = try makeStore(attributes: attributes)
+            let store = try makeStore(attributes: attributes, database: "\(attributes)")
             let photo = url("shift-\(attributes).jpg"), renamed = url("shifted-\(attributes).jpg")
             try shoot(photo, taken: first)
             try await rate(store, photo)
@@ -493,7 +499,7 @@ final class MetadataSameFileTests: XCTestCase {
     /// refreshed when the file changed.
     func testARenameNeverDropsTheRowOfAChangedPhoto() async throws {
         for attributes in [false, true] {
-            let store = try makeStore(attributes: attributes)
+            let store = try makeStore(attributes: attributes, database: "\(attributes)")
             let photo = url("p-\(attributes).jpg"), away = url("away-\(attributes).jpg")
             // Edited elsewhere, or a date moved one hour as on a card after a clock change.
             for (name, padding, day) in [("edited", 300, 30.0), ("one hour", 0, 1 + 1.0 / 24)] {
@@ -511,7 +517,6 @@ final class MetadataSameFileTests: XCTestCase {
             try await store.rekey(from: away, to: photo)
             let back = await record(store, photo)
             XCTAssertEqual(back, rated, "attributes \(attributes)")
-            await store.waitForProof()          // the next store opens the same database file
         }
     }
 
@@ -582,6 +587,7 @@ final class MetadataSameFileTests: XCTestCase {
         try await rate(store, photo)
         try await store.willReplace(photo)
         _ = try await store.retryPersistentStore()
+        await store.waitForProof()                  // the second store opens the same database
         let now = await record(try MetadataStore(databaseURL: primary, writeFileAttributes: { false }), photo)
         XCTAssertEqual(now, rated)
     }

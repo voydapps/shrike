@@ -71,20 +71,32 @@ final class ShortcutsWindowSearch0210Tests: XCTestCase {
     /// typing lands, and the same holds on a re-open.
     func testSearchFieldTakesTypingOnOpenAndReopen() throws {
         let controller = ShortcutsWindowController.shared
+        controller.modelForTesting.query = ""       // only once: closing the window clears it for the second round
+        func resultsHeight(_ window: NSWindow) -> CGFloat {
+            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+            return window.contentView.map { all($0).compactMap { $0.documentView?.frame.height }.max() ?? 0 } ?? 0
+        }
         for round in 1...2 {
-            controller.modelForTesting.query = ""
             controller.show()
             let window = try XCTUnwrap(controller.window)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             let focused = TestWait.end
-            while !(window.firstResponder is NSTextView), Date() < focused { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            // The field follows the model a moment later: until then the last search is still in it.
+            while (window.firstResponder as? NSTextView)?.string != "", Date() < focused { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
             let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "round \(round): a field editor is first responder")
             let field = try XCTUnwrap(editor.delegate as? NSTextField, "round \(round): it belongs to the search field")
             XCTAssertTrue(field.isEditable)
+            XCTAssertEqual(editor.string, "", "round \(round): the last search is gone")
+            let everyRow = resultsHeight(window)
             editor.insertText("zoom", replacementRange: NSRange(location: NSNotFound, length: 0))
             let typed = TestWait.end
             while controller.modelForTesting.query != "zoom", Date() < typed { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
             XCTAssertEqual(controller.modelForTesting.query, "zoom", "round \(round): typing reached the model")
+            // The next key press comes after the window has drawn this one. Closed in the same turn of the run loop,
+            // the field never hears of the empty query and keeps the text.
+            let drawn = TestWait.end
+            while resultsHeight(window) >= everyRow, Date() < drawn { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertLessThan(resultsHeight(window), everyRow, "round \(round): the list shows the matches")
             window.close()
         }
     }

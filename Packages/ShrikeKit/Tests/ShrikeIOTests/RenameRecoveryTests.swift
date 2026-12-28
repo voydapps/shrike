@@ -8,7 +8,7 @@
 
 import XCTest
 import os
-import ShrikeCore
+@testable import ShrikeCore
 @testable import ShrikeIO
 
 final class RenameRecoveryTests: XCTestCase {
@@ -19,14 +19,19 @@ final class RenameRecoveryTests: XCTestCase {
     let clock = OSAllocatedUnfairLock(initialState: Date())
 
     override func setUp() { super.setUp(); tmp = IOTempDir("RenameRecovery") }
-    override func tearDown() { tmp.cleanup(); super.tearDown() }
+    override func tearDown() { launched = []; tmp.cleanup(); super.tearDown() }
 
     private func store(offsetDays: Double = 0) -> BackupStore {
         let at = Date().addingTimeInterval(offsetDays * 86_400)
         return BackupStore(root: backupRoot, retentionDays: { 30 }, maxBytes: { 0 }, now: { at })
     }
-    private func metadata() throws -> MetadataStore {
-        try MetadataStore(databaseURL: dbURL, writeFileAttributes: { false })
+    /// The stores of this test so far. One still writes in the background after its last call returned, and SQLite
+    /// refuses a second connection to the file meanwhile ("database is locked"): a new launch waits for that.
+    private var launched: [MetadataStore] = []
+    private func metadata() async throws -> MetadataStore {
+        for earlier in launched { await earlier.waitForProof() }
+        launched.append(try MetadataStore(databaseURL: dbURL, writeFileAttributes: { false }))
+        return launched[launched.count - 1]
     }
     private func journal() throws -> RenameJournal { RenameJournal(directory: try tmp.dir("_journal")) }
 
@@ -35,7 +40,7 @@ final class RenameRecoveryTests: XCTestCase {
     private func stagedPhoto(_ j: RenameJournal) async throws -> (original: URL, temp: URL) {
         let original = try tmp.file("IMG.jpg", "original", in: "cam")
         let temp = original.deletingLastPathComponent().appendingPathComponent("IMG shrike-tmp-ABCD1234.jpg")
-        let s = store(), m = try metadata()
+        let s = store(), m = try await metadata()
         try await s.backup(original, reason: .save)
         await s.noteWritten(original)     // a stamp is the proof recovery needs (round 6)
         try await m.setRating(4, for: original)
@@ -47,14 +52,14 @@ final class RenameRecoveryTests: XCTestCase {
         return (original, temp)
     }
 
-    private func ops() throws -> FileOps {
-        FileOps(metadata: try metadata(), backups: store(), watchers: nil)
+    private func ops() async throws -> FileOps {
+        FileOps(metadata: try await metadata(), backups: store(), watchers: nil)
     }
 
     func testRecoveryMovesTheChainAndTheRatingBackWithThePhoto() async throws {
         let j = try journal()
         let (original, temp) = try await stagedPhoto(j)
-        let report = await (try ops()).recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
+        let report = try await ops().recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
         XCTAssertEqual(report.restored, [original])
         XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
         // A new launch: fresh stores on the same folders.
@@ -74,7 +79,7 @@ final class RenameRecoveryTests: XCTestCase {
         let j = try journal()
         let (original, temp) = try await stagedPhoto(j)
         try FileManager.default.moveItem(at: temp, to: original)              // rename back done, rekey not
-        let report = await (try ops()).recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
+        let report = try await ops().recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
         XCTAssertTrue(report.needsAttention.isEmpty)
         let chain = await store().records(for: original)
         XCTAssertFalse(chain.isEmpty)
@@ -88,7 +93,7 @@ final class RenameRecoveryTests: XCTestCase {
         let j = try journal()
         let (original, temp) = try await stagedPhoto(j)
         try Data("someone else".utf8).write(to: original)                      // the old name is taken again
-        let report = await (try ops()).recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
+        let report = try await ops().recoverRenames(journal: j, startedBefore: Date().addingTimeInterval(10))
         XCTAssertEqual(report.needsAttention.map(\.temporary), [temp])
         let later = store(offsetDays: 40)
         await later.purge(olderThan: 30)

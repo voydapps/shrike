@@ -2,13 +2,13 @@
 //  TestDataIsolationTests.swift
 //  ShrikeUITests
 //
-//  Guard: under XCTest, `ShrikeServices.makeDefault()` and the backup store
+//  Guard: under XCTest, the default storage paths and the backup store
 //  must never point into the user's `~/Library`. Before this guard the
 //  suite filled the real Recent Folders list with temp test folders.
 //
 
 import XCTest
-import ShrikeCore
+@testable import ShrikeCore
 import ShrikeIO
 @testable import ShrikeUI
 
@@ -56,8 +56,26 @@ final class TestDataIsolationTests: XCTestCase {
         }
     }
 
-    func test_makeDefault_underTests_opensDatabaseAndCacheInTestRoot() async throws {
-        let services = ShrikeServices.makeDefault()
+    /// OwnServices.swift: a declaration of this target goes before the product's, in both spellings.
+    func test_makeDefault_inThisTarget_givesEachCallItsOwnDatabaseAndCache() async throws {
+        let all: [ShrikeServices] = [ShrikeServices.makeDefault(), .makeDefault()]
+        let scratch = TestScratch.directory.standardizedFileURL.path + "/"
+        var places: Set<String> = []
+        for services in all {
+            XCTAssertTrue(services.metadataStore.isPersistent)
+            let database = try XCTUnwrap(services.metadataStore.persistenceStatus.primaryURL)
+            for url in [database, await services.thumbnailCache.diskDirectory] {
+                XCTAssertTrue(url.standardizedFileURL.path.hasPrefix(scratch), url.path)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.path)
+                places.insert(url.standardizedFileURL.path)
+            }
+        }
+        XCTAssertEqual(places.count, 4, "two databases and two caches: \(places)")
+    }
+
+    func test_defaultPaths_underTests_openDatabaseAndCacheInTestRoot() async throws {
+        // The product's own `makeDefault()` is this one line.
+        let services = ShrikeServices.makeDefault(storagePaths: .defaults)
 
         let thumbs = await services.thumbnailCache.diskDirectory
         assertOutsideUserLibrary(thumbs, "thumbnail cache")
@@ -68,12 +86,13 @@ final class TestDataIsolationTests: XCTestCase {
         let db = ShrikeDataPaths.applicationSupport.appendingPathComponent("metadata.sqlite")
         assertOutsideUserLibrary(db, "metadata DB")
         XCTAssertTrue(FileManager.default.fileExists(atPath: db.path),
-                      "makeDefault() did not open its DB at \(db.path)")
+                      "the default services did not open their DB at \(db.path)")
 
         // A rating written through the default services lands in the test DB
         // (read back through a second store on the same file).
         let marker = URL(fileURLWithPath: "/shrike-isolation-marker-\(UUID().uuidString).jpg")
         try await services.metadataStore.setRating(3, for: marker)
+        await services.metadataStore.waitForProof()      // the second store opens the same database
         let reopened = try MetadataStore(databaseURL: db)
         let stored = try await reopened.rating(for: marker)
         XCTAssertEqual(stored, 3)

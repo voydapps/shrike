@@ -250,9 +250,8 @@ final class GoToFolderTests: XCTestCase {
 
     private var cachedServices: ShrikeServices?
 
-    /// The shared test stores (ShrikeDataPaths test root), like the other
-    /// Browser tests: a database inside `dir` is deleted under the
-    /// Browser's in-flight reads.
+    /// One for all windows of a test, and not inside `dir`: a database there
+    /// is deleted under the Browser's in-flight reads.
     private func services() throws -> ShrikeServices {
         if let cachedServices { return cachedServices }
         let services = ShrikeServices.makeDefault()

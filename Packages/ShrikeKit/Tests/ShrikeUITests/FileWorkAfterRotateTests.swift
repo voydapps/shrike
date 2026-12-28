@@ -62,6 +62,20 @@ final class FileWorkAfterRotateTests: XCTestCase {
         return (props?[kCGImagePropertyOrientation] as? Int) ?? 1
     }
 
+    /// For a failure message: which file is at `url`, its size, and when it was made, written and changed.
+    private func facts(_ url: URL) -> String {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return "\(url.lastPathComponent): not there (\(errno))" }
+        func date(_ time: timespec) -> String { String(format: "%ld.%09ld", time.tv_sec, time.tv_nsec) }
+        return "\(url.lastPathComponent): inode \(info.st_ino), \(info.st_size) bytes, made \(date(info.st_birthtimespec)), "
+            + "written \(date(info.st_mtimespec)), changed \(date(info.st_ctimespec))"
+    }
+
+    /// For a failure message: what the window says.
+    private func toast(_ viewer: ViewerWindow) -> String {
+        viewer.contentRootForTesting.toastHost.content.map { "toast \($0.kind): \($0.message)" } ?? "no toast"
+    }
+
     private func names(in folder: URL) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
     }
@@ -169,7 +183,7 @@ final class FileWorkAfterRotateTests: XCTestCase {
             }
             await ends(url.lastPathComponent) { await viewer.waitForPendingFileWork() }
             XCTAssertEqual(orientation(landed), 6, url.lastPathComponent)
-            XCTAssertNotEqual(viewer.contentRootForTesting.toastHost.content?.kind, .error)
+            XCTAssertNotEqual(viewer.contentRootForTesting.toastHost.content?.kind, .error, toast(viewer))
             viewer.close()
         }
         XCTAssertEqual(names(in: dir), ["a.jpg", "new.jpg"])
@@ -297,15 +311,22 @@ final class FileWorkAfterRotateTests: XCTestCase {
         moving.transfer(.move, ImageGroup(primary: urls[0]), to: target)
         let asked = await waitUntil { answer != nil }
         XCTAssertTrue(asked)
+        let place = target.appendingPathComponent("a 2.jpg"), pressed = facts(urls[0])
+        var moved = ""
         turning.dispatch(.rotateRight)
         turning.flushPendingOrientation()
         XCTAssertEqual(orientation(urls[0]), 1)
         answer?.resume(returning: ConflictAnswer(.keepBoth))   // the photo gets a name nobody planned
-        await ends("both") { await moving.waitForPendingFileWork(); await turning.waitForOrientationWrites() }
+        await ends("both") {
+            await moving.waitForPendingFileWork()
+            moved = self.facts(place)           // the turn can be written already
+            await turning.waitForOrientationWrites()
+        }
         XCTAssertEqual(names(in: dir), ["b.jpg"], "one photo, not two")
         XCTAssertEqual(names(in: target), ["a 2.jpg", "a.jpg"])
-        XCTAssertEqual(orientation(target.appendingPathComponent("a 2.jpg")), 6)
-        XCTAssertNotEqual(turning.contentRootForTesting.toastHost.content?.kind, .error)
+        let what = "\(toast(turning)); before the press \(pressed); after the move \(moved); at the end \(facts(place))"
+        XCTAssertEqual(orientation(place), 6, what)
+        XCTAssertNotEqual(turning.contentRootForTesting.toastHost.content?.kind, .error, what)
         turning.performUndo()
         await ends("undo") { await turning.waitForFileVersionSwap() }
         XCTAssertEqual(orientation(target.appendingPathComponent("a 2.jpg")), 1, "its undo knows the new place")
@@ -355,7 +376,7 @@ final class FileWorkAfterRotateTests: XCTestCase {
         await ends("undo") { await mover.waitForPendingFileWork(); await turning.waitForOrientationWrites() }
         XCTAssertEqual(orientation(url), 6)
         XCTAssertEqual(names(in: target), [])
-        XCTAssertNotEqual(turning.contentRootForTesting.toastHost.content?.kind, .error)
+        XCTAssertNotEqual(turning.contentRootForTesting.toastHost.content?.kind, .error, toast(turning))
     }
 
     /// In the Browser: photos on their way to the Trash are left out with one
