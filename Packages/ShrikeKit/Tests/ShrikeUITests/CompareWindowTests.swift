@@ -758,7 +758,8 @@ final class CompareWindowTests: XCTestCase {
         try send(window, try wheel(window, over: first, lines: -1), over: first)
         XCTAssertEqual(window.panes[0].index, 1)
         XCTAssertTrue(window.panes[0].view.isFocused)
-        let reloaded = await waitUntil { first.image != nil && first.isAtFit }
+        // The old picture is there, at fit, until the new one is.
+        let reloaded = await waitUntil { window.panes[0].loadedURL == urls[1] && first.image != nil && first.isAtFit }
         XCTAssertTrue(reloaded)
         try await Task.sleep(for: .milliseconds(80))   // past the 60 ms wheel pause
 

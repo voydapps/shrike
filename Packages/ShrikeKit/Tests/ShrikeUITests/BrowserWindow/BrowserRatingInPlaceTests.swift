@@ -130,11 +130,19 @@ final class BrowserRatingInPlaceTests: XCTestCase {
 
     func testARatingOrAFlagChangesOnlyTheMarks() async throws {
         let a = try writeJPEG("a.jpg")
-        try writeJPEG("b.jpg")
+        let b = try writeJPEG("b.jpg")
         let browser = try await makeBrowser(count: 2)
         defer { browser.close() }
         try click(a, in: browser)
         await browser.waitForInspectorInfo()
+        // The cells' pictures, and the panel's picture of the next photo (read ahead at a low
+        // priority): "no jobs" below is true before they are asked for, too.
+        let cells = browser.contentController.collectionViewForTesting
+        let shown = await waitUntil { cells.visibleItems().allSatisfy { ($0 as? ThumbnailItem)?.hasThumbnailForTesting ?? true } }
+        XCTAssertTrue(shown, "the cells have their pictures")
+        let cache = browser.services.thumbnailCache
+        let ahead = await waitUntil { cache.cachedThumbnail(for: FileImageSource(url: b), maxPixelSize: InspectorPreviewImageView.maxPixelSize) != nil }
+        XCTAssertTrue(ahead, "the next photo's panel picture was read ahead")
         // Let the watcher settle after the listing.
         try await Task.sleep(for: .milliseconds(400))
         await TestWait.until { await browser.services.thumbnailCache.jobCountForTesting() == 0 }

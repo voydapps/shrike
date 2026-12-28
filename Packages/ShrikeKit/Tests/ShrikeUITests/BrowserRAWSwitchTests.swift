@@ -202,7 +202,9 @@ final class BrowserRAWSwitchTests: XCTestCase {
         let browser = try await open(.filmstrip, rawData: Data("not an image".utf8))
         defer { browser.close() }
         browser.perform(.toggleRAWFile)
-        try await Task.sleep(for: .milliseconds(600))
+        // The toast is the end of the try. The JPEG's name is there from the start.
+        let told = await waitUntil { browser.toastHost.content?.message == ViewerWindow.rawCannotOpenCopy }
+        XCTAssertTrue(told, "the toast says why: \(browser.toastHost.content?.message ?? "silence")")
         XCTAssertFalse(browser.contentController.isShowingRAW)
         let namedJPG = await waitUntil { self.shownName(browser) == "P1.JPG" }
         XCTAssertTrue(namedJPG)

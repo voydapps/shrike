@@ -30,9 +30,12 @@ struct TestImageSource: ImageSource {
     /// Decodes that have started and not yet returned (all instances).
     /// Lets a test wait for stale work to end instead of sleeping.
     static let inFlight = OSAllocatedUnfairLock(initialState: 0)
+    /// The keys of all decodes that have started (all instances).
+    static let started = OSAllocatedUnfairLock(initialState: Set<Int>())
 
     func loadCGImage(maxPixelSize: Int?) async throws -> CGImage {
         Self.inFlight.withLock { $0 += 1 }
+        Self.started.withLock { _ = $0.insert(key) }
         defer { Self.inFlight.withLock { $0 -= 1 } }
         if decodeDelayMS > 0 {
             try? await Task.sleep(nanoseconds: UInt64(decodeDelayMS) * 1_000_000)
@@ -176,7 +179,12 @@ final class DecodeQueueTests: XCTestCase {
         // (it started earlier) and must still hold the whole window.
         let control = DecodeQueue(idleTrimDelay: .milliseconds(50), resources: .isolatedForTesting())
         await control.setNavigation(list: sources, currentIndex: 3)
-        await TestWait.until { await control.cachedIDs().count == 3 }
+        // Three are there for a moment while the window fills, too: the trim is over
+        // only when no decode is running any more.
+        await TestWait.until {
+            let running = await control.inFlightIDs(), kept = await control.cachedIDs()
+            return running.isEmpty && kept.count == 3
+        }
         let trimmed = await control.cachedIDs().count
         XCTAssertEqual(trimmed, 3, "the control queue must have trimmed to the current photo and its neighbours")
         let n = await q.cachedIDs().count

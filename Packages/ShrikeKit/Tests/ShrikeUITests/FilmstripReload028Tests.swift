@@ -104,7 +104,12 @@ final class FilmstripReload028Tests: XCTestCase {
     func testARotateAsksForExactlyOneThumbnail() async throws {
         let (viewer, strip, services, a, _) = try await stripViewer()
         defer { viewer.close() }
-        try await Task.sleep(for: .milliseconds(200))   // let the first loads begin
+        // The opening photo and the cells ask for thumbnails of their own. "No jobs" is
+        // true before that, too.
+        let opened = await waitFor { viewer.navCoalescer.isIdle }
+        XCTAssertTrue(opened, "the first photo is there")
+        await strip.waitForThumbnailsForTesting()
+        try await Task.sleep(for: .milliseconds(200))   // on purpose: a late request would begin by now
         await TestWait.until { await services.thumbnailCache.jobCountForTesting() == 0 }
         let before = await lookups(services)
         viewer.dispatch(.rotateRight)

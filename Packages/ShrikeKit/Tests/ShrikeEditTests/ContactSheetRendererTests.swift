@@ -11,7 +11,7 @@ import CoreText
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
-import ShrikeCore
+@testable import ShrikeCore
 @testable import ShrikeIO
 @testable import ShrikeEdit
 
@@ -232,16 +232,19 @@ final class ContactSheetRendererTests: XCTestCase {
         let groups = try makeImages(180)
         let url = folder.appendingPathComponent("cancelled.pdf")
         let thumbs = try cache()
+        // The first page's photos do not come until the cancel, so the sheet cannot be ready before it.
+        await thumbs.setHooksForTesting(.init(beforeDiskRead: { _ in try await Task.sleep(for: TestWait.duration) }))
         let options = ContactSheetOptions(title: "Cancel", columns: 3, paper: .a4)
         let consumer = Task {
-            var seen = 0
-            for try await _ in ContactSheetRenderer.render(groups, options: options, thumbnails: thumbs, to: url) {
-                seen += 1
-                if seen == 1 { withUnsafeCurrentTask { $0?.cancel() } }
-            }
+            for try await _ in ContactSheetRenderer.render(groups, options: options, thumbnails: thumbs, to: url) {}
         }
+        // The first progress value comes before the temp file. A cancel then, and a look for the
+        // file right after it, would find none because there is none yet.
+        await TestWait.until(every: .milliseconds(5)) { !leftoverTemps().isEmpty }
+        XCTAssertEqual(leftoverTemps().count, 1, "the temp file is there when the cancel comes")
+        consumer.cancel()
         _ = await consumer.result
-        // The producer notices at its next step; give it a moment.
+        // The producer ends after the consumer, and removes the file then.
         await TestWait.until(every: .milliseconds(20)) { leftoverTemps().isEmpty }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(leftoverTemps(), [])

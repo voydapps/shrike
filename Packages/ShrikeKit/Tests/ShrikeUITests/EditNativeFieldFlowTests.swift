@@ -961,6 +961,7 @@ final class EditNativeFieldFlowTests: XCTestCase {
         let panel = try XCTUnwrap(c._installedToolForTesting as? LevelsPanel)
         let field = try XCTUnwrap(panel._field(.inBlack))
         try draft("0", into: field, in: viewer)
+        await c.settleForTesting()   // the chrome says "Done" before the 0 has been looked at, too
         try await until("Identity Levels does not invent conversion") { c.chromeState.primaryTitle == "Done" && !c.chromeState.requiresCopy }
         try draft("10", into: field, in: viewer)
         try await until("Focused Levels uses the shared precision decision") { c.chromeState.primaryTitle == "Save Copy…" }

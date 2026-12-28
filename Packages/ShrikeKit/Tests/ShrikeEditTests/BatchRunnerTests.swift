@@ -98,14 +98,10 @@ final class BatchRunnerTests: XCTestCase {
         }
         let seen = try await consumer.value
         XCTAssertEqual(seen, 1)
-        // In-flight items settle: no temp (dot) file is left for several looks in a row.
-        var quietLooks = 0
-        let settleDeadline = Date().addingTimeInterval(30)
-        while quietLooks < 5, Date() < settleDeadline {
-            let hidden = try FileManager.default.contentsOfDirectory(atPath: out.path).contains { $0.hasPrefix(".") }
-            quietLooks = hidden ? 0 : quietLooks + 1
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        // The run holds its token until the last item under way has ended. A look for temp (dot)
+        // files before that can come before a slow item has written its one.
+        await TestWait.until { !ActiveWork.shared.snapshot().contains(.batchRun) }
+        XCTAssertFalse(ActiveWork.shared.snapshot().contains(.batchRun), "the stopped run has ended")
         let names = try FileManager.default.contentsOfDirectory(atPath: out.path)
         XCTAssertLessThan(names.count, 40, "stopped early")
         for name in names {

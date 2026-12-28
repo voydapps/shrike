@@ -189,8 +189,11 @@ final class DecodeQueueFarRetryTests: XCTestCase {
         _ = try await q.jumpToEntry(index: 8)
         let wanted = await q.wantedIDs()
         XCTAssertFalse(wanted.contains(list[2].id))
-        let armedAfterJump = await eventually { budget.pendingSlotRetryCount(owner: owner) <= 1 }
-        XCTAssertTrue(armedAfterJump, "retries never outnumber the wanted far neighbours")
+        // Looked at when 6, the one far neighbour of 8, has been refused too and has its own
+        // retry: before that a retry left over for index 2 would be the only one.
+        let refusedAfterJump = await awaitRefused(q, index: 6, id: list[6].id)
+        XCTAssertTrue(refusedAfterJump)
+        XCTAssertLessThanOrEqual(budget.pendingSlotRetryCount(owner: owner), 1, "retries never outnumber the wanted far neighbours")
         held[0].release()
         held[1].release()
         _ = await q.wantedIDs()

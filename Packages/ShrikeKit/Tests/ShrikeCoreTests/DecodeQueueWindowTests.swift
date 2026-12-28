@@ -82,13 +82,17 @@ final class DecodeQueueWindowTests: XCTestCase {
         // no idle trim, so "fully cached" is a state the queue keeps (see
         // `ImageResourceBudget.isolatedForTesting`).
         let q = DecodeQueue(idleTrimDelay: nil, resources: .isolatedForTesting())
-        let slow = sources(0..<3, delayMS: 250)
+        // Keys no other test has: the old list is replaced when all its decodes are under
+        // way. Replaced sooner, they may never start, and there is nothing to drop.
+        let slow = sources(900..<903, delayMS: 2_000)
         await q.setNavigation(list: slow, currentIndex: 0)
+        let underWay = await eventually { TestImageSource.started.withLock { $0.isSuperset(of: 900..<903) } }
+        XCTAssertTrue(underWay, "the old list's decodes must have started")
         let fresh = sources(10..<13)
         await q.setNavigation(list: fresh, currentIndex: 0)
 
         // The fresh list is fully cached once its three decodes landed; the
-        // stale decodes (250 ms each) were started first, so wait until none
+        // stale decodes (2 s, less once canceled) were started first, so wait until none
         // of them is still running before looking for leaks.
         let freshIDs = Set(fresh.map(\.id))
         let freshReady = await eventually { await q.cachedIDs() == freshIDs }
