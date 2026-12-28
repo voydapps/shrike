@@ -88,7 +88,7 @@ final class RandomFolderChangesTests: XCTestCase {
     }
 
     private func quiet(_ viewer: ViewerWindow) async -> Bool {
-        let deadline = Date().addingTimeInterval(20)   // only a net
+        let deadline = TestWait.end   // only a net
         var still = 0
         while still < 3 {
             let idle = viewer.navCoalescer.isIdle && !viewer.isSettling && viewer.reportsInWorkForTesting == 0 && viewer.scansForTesting == 0

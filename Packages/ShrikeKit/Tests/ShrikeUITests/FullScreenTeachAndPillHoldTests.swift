@@ -43,7 +43,7 @@ final class FullScreenTeachAndPillHoldTests: XCTestCase {
         return content
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 3, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -112,7 +112,7 @@ final class FullScreenTeachAndPillHoldTests: XCTestCase {
             XCTAssertFalse(next.teachOnceActiveForTesting, "teach-once is a per-run flag")
             XCTAssertEqual(next.alphaForTesting(.toolbar), 0, "no capsule without a pointer move")
             XCTAssertFalse(next.navigationPositionOverlayForTesting.isHeldByCapsule)
-            let gone = await waitUntil(4) { !self.pillShown(next) }
+            let gone = await waitUntil { !self.pillShown(next) }
             XCTAssertTrue(gone, "the pill fades on its own 2 s clock")
             XCTAssertEqual(next.alphaForTesting(.toolbar), 0)
         }
@@ -141,7 +141,7 @@ final class FullScreenTeachAndPillHoldTests: XCTestCase {
         content.mouseMoved(with: try mouseMoved(in: content, at: NSPoint(x: 710, y: 455)))
         XCTAssertEqual(pill.scheduledFadeCountForTesting, first + 1, "each movement restarts the 2 s (a new fade replaces the old one)")
         XCTAssertEqual(pill.scheduledFadeDelayForTesting, 2.0)
-        let faded = await waitUntil(8) { !self.pillShown(content) }
+        let faded = await waitUntil { !self.pillShown(content) }
         XCTAssertTrue(faded, "fades after 2 s without movement")
     }
 
@@ -245,7 +245,7 @@ final class FullScreenTeachAndPillHoldTests: XCTestCase {
         XCTAssertEqual(content.alphaForTesting(.toolbar), 1, "teach-once shows the capsule")
         XCTAssertTrue(pillShown(content), "and the pill")
         content.fireTeachOnceExpiryForTesting()
-        let hidden = await waitUntil(4) { !self.pillShown(content) }
+        let hidden = await waitUntil { !self.pillShown(content) }
         XCTAssertTrue(hidden, "the pill is gone after the lesson, on the real pref")
         XCTAssertEqual(content.alphaForTesting(.toolbar), 0)
         XCTAssertEqual(content.alphaForTesting(.inspector), 0)
@@ -257,13 +257,13 @@ final class FullScreenTeachAndPillHoldTests: XCTestCase {
         let content = makeContent(mode: .fullscreen, autoHides: nil)
         let pill = content.navigationPositionOverlayForTesting
         // The pill from setup fades first; then a key press changes the photo.
-        _ = await waitUntil(4) { !self.pillShown(content) }
+        _ = await waitUntil { !self.pillShown(content) }
         pill.show(index: 4, total: 41, filename: "IMG_0002.jpg")
         XCTAssertTrue(pillShown(content), "the pill shows on the photo change")
         XCTAssertEqual(content.alphaForTesting(.toolbar), 0, "the capsule does not show")
         XCTAssertEqual(pill.scheduledFadeDelayForTesting, 2.0, "the fade is 2.0 s away (the old 1.2 s would be gone)")
         XCTAssertTrue(pillShown(content), "still up right after the change")
-        let hidden = await waitUntil(8) { !self.pillShown(content) }
+        let hidden = await waitUntil { !self.pillShown(content) }
         XCTAssertTrue(hidden, "then it fades")
         XCTAssertEqual(content.alphaForTesting(.toolbar), 0)
     }

@@ -55,7 +55,7 @@ final class DecodeHandoffTests: XCTestCase {
         return url
     }
 
-    private func eventually(_ timeout: TimeInterval = 3, _ condition: () async -> Bool) async -> Bool {
+    private func eventually(_ timeout: TimeInterval = TestWait.limit, _ condition: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await condition() { return true }
@@ -93,7 +93,7 @@ final class DecodeHandoffTests: XCTestCase {
         _ = handoff.claim(url: url, target: 512)
         XCTAssertTrue(handoff.hasWaitableDecode(url: url), "a claim keeps the box for the viewer")
         let entry = await Task.detached {
-            handoff.waitForFinished(url: url, target: 512, deadline: .now() + .seconds(5))
+            handoff.waitForFinished(url: url, target: 512, deadline: .now() + TestWait.limit)
         }.value
         XCTAssertEqual(entry?.image.width, 64)
         XCTAssertFalse(handoff.hasWaitableDecode(url: url), "one take per start")
@@ -132,7 +132,7 @@ final class DecodeHandoffTests: XCTestCase {
         entry = nil
         task = nil
         XCTAssertNil(task)
-        let freed = await eventually(2) { box.value == nil }
+        let freed = await eventually { box.value == nil }
         XCTAssertTrue(freed, "nothing in the handoff may keep a claimed texture alive")
     }
 

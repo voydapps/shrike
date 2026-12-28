@@ -74,7 +74,7 @@ final class SaveFlowTests: XCTestCase {
         viewer.contentRootForTesting.enterEditMode(image: Self.image(), url: url, landOn: .rotate)
         viewer.contentRootForTesting.editModeController.appendSnapped90(quarters: 1)
         let recipe = try XCTUnwrap(viewer.contentRootForTesting.editModeController.recipe)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while await recipe.operations.isEmpty, Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -82,7 +82,7 @@ final class SaveFlowTests: XCTestCase {
 
     /// 15 s: the viewer starts its folder watcher on the main thread, and with a busy
     /// file-system events service that alone took 3.5 s.
-    private func waitUntil(_ timeout: TimeInterval = 15, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -344,7 +344,7 @@ final class SaveFlowTests: XCTestCase {
             }
             return added
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(8)); browserSide.stop() }
+        let timeout = Task { try await Task.sleep(for: TestWait.duration); browserSide.stop() }
         let added = await seen.value
         timeout.cancel()
         XCTAssertEqual(added.map(\.lastPathComponent), ["w-edited.jpg"])
@@ -984,7 +984,7 @@ extension SaveFlowTests {
                                                        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             let recipe = try XCTUnwrap(editor.recipe), was = await recipe.snapshot()
             viewer.sendEvent(event)
-            let end = Date().addingTimeInterval(5)
+            let end = TestWait.end
             while await recipe.snapshot() == was, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
             let now = await recipe.snapshot()
             XCTAssertNotEqual(now, was, "the edit has the new value, not only the knob")
@@ -1111,7 +1111,7 @@ extension SaveFlowTests {
         let settled = await waitUntil { viewer.reportsInWorkForTesting == 0 }
         XCTAssertTrue(settled)
         viewer.contentRootForTesting.editModeController.finalizeExit()
-        let fresh = await waitUntil(5) { viewer.contentRootForTesting.pictureReadAt.stamp == FileContentStamp.read(url) }
+        let fresh = await waitUntil { viewer.contentRootForTesting.pictureReadAt.stamp == FileContentStamp.read(url) }
         XCTAssertTrue(fresh, "Cancel does not bring the old picture back")
     }
 }

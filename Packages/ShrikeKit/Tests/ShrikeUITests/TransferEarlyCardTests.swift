@@ -138,7 +138,7 @@ final class TransferEarlyCardTests: XCTestCase {
         _ = try photos(1, in: destination)   // p0.jpg clashes: the run waits on the question
         let band = band!
         coordinator.conflictResponder = { _ in
-            let deadline = Date().addingTimeInterval(3)
+            let deadline = TestWait.end
             while band.shown.count < 2, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
             return .skip
         }

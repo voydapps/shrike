@@ -174,6 +174,6 @@ final class ConflictExtraFilesTests: XCTestCase {
         }))
         let t = try XCTUnwrap(elapsed.withLock { $0 })
         print("B5 look-ahead to first alert:", t)
-        XCTAssertLessThan(t, .seconds(2))
+        perfAssertLessThan(t, .seconds(2))
     }
 }

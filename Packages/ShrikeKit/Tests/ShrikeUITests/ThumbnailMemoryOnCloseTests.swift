@@ -55,7 +55,8 @@ final class ThumbnailMemoryOnCloseTests: XCTestCase {
     }
 
     private func waitUntilEmpty() async -> Bool {
-        for _ in 0..<100 {
+        let end = TestWait.end
+        while Date() < end {
             if await services.thumbnailCache.memoryResidentBytes() == 0 { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }

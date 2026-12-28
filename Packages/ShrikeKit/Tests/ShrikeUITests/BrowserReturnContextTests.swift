@@ -73,7 +73,7 @@ final class BrowserReturnContextTests: XCTestCase {
     }
 
     private func until(_ condition: () async -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = TestWait.end
         while !(await condition()), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let settled = await condition()
         guard settled else {

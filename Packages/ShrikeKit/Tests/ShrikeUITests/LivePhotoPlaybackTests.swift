@@ -129,7 +129,7 @@ final class LivePhotoPlaybackTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 8, _ condition: () -> Bool) async throws {
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() > deadline { XCTFail("timed out: \(label)"); return }
@@ -151,7 +151,7 @@ final class LivePhotoPlaybackTests: XCTestCase {
     }
 
     private func waitUntilPlaying(_ content: ViewerContentView, label: String = "playing") async throws {
-        try await waitUntil(label, timeout: 8) {
+        try await waitUntil(label) {
             self.state(content) == .playing || content.livePhotoPlayback?.loadFailure != nil
         }
         XCTAssertNil(content.livePhotoPlayback?.loadFailure,
@@ -244,7 +244,7 @@ final class LivePhotoPlaybackTests: XCTestCase {
         XCTAssertEqual(movieView.frame, drawn, "framed to the photo")
         XCTAssertFalse(movieView.isHidden)
 
-        try await waitUntil("fade to the still", timeout: 6) { self.state(content) == .idle }
+        try await waitUntil("fade to the still") { self.state(content) == .idle }
         XCTAssertTrue(movieView.isHidden, "the still shows again")
         XCTAssertEqual(movieView.alphaValue, 0)
         XCTAssertFalse(badge.isHidden)
@@ -282,7 +282,7 @@ final class LivePhotoPlaybackTests: XCTestCase {
         viewer.sendEvent(right)
         XCTAssertEqual(state(content), .idle, "any key stops at once")
         XCTAssertEqual(player.rate, 0)
-        if !(await reached(within: 2) { viewer.displayedItem?.listIndex == 1 }) {
+        if !(await reached(within: 2) { viewer.intent.currentIndex == 1 }) {
             // An offscreen window may not route the key to the viewer;
             // drive the same key path directly.
             _ = viewer.handleKeySnapshot(KeyEventSnapshot(key: "\u{F703}", keyCode: 124))
@@ -446,13 +446,13 @@ final class LivePhotoPlaybackTests: XCTestCase {
 
         viewer.setContentSize(NSSize(width: 800, height: 600))
         view.setPixelScale(1.0, anchor: nil)
-        _ = await reached(within: 2) { !view.isZoomAnimating }
+        _ = await reached(within: TestWait.limit) { !view.isZoomAnimating }
         assertBadgeOnPhotoCorner(content, "zoomed to 100 %")
         view.pan = CGPoint(x: view.drawnImageRect.width / 2, y: 0)
         assertBadgeOnPhotoCorner(content, "panned: the left edge in view")
         XCTAssertGreaterThan(content.livePhotoBadgeForTesting.frame.minX, 200)
         view.zoomToFit()
-        _ = await reached(within: 2) { !view.isZoomAnimating }
+        _ = await reached(within: TestWait.limit) { !view.isZoomAnimating }
         assertBadgeOnPhotoCorner(content, "back to fit")
 
         view.rotateBy(degrees: 90)

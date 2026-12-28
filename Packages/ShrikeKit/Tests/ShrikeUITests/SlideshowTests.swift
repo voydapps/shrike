@@ -67,7 +67,7 @@ final class SlideshowTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await cond() { return true }
@@ -221,7 +221,7 @@ final class SlideshowTests: XCTestCase {
             services: services, origin: origin, presentsOnScreen: false)
         show.intervalOverrideForTesting = 0.03
         show.start(on: nil)
-        let ended = await waitUntil(10) { origin.ended != nil }
+        let ended = await waitUntil { origin.ended != nil }
         XCTAssertTrue(ended)
         XCTAssertEqual(show.shownHistory, Array(0..<10), "no image skipped")
         XCTAssertEqual(origin.ended?.group, list[9])

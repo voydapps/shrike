@@ -30,7 +30,7 @@ final class DecodeQueueWindowTests: XCTestCase {
 
     /// Poll an async condition for up to `timeout` seconds.
     private func eventually(
-        _ timeout: TimeInterval = 3,
+        _ timeout: TimeInterval = TestWait.limit,
         _ condition: () async -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -91,9 +91,9 @@ final class DecodeQueueWindowTests: XCTestCase {
         // stale decodes (250 ms each) were started first, so wait until none
         // of them is still running before looking for leaks.
         let freshIDs = Set(fresh.map(\.id))
-        let freshReady = await eventually(10) { await q.cachedIDs() == freshIDs }
+        let freshReady = await eventually { await q.cachedIDs() == freshIDs }
         XCTAssertTrue(freshReady, "the new list must fill its cache")
-        let drained = await eventually(10) { TestImageSource.inFlight.withLock { $0 } == 0 }
+        let drained = await eventually { TestImageSource.inFlight.withLock { $0 } == 0 }
         XCTAssertTrue(drained, "stale decodes must have finished")
         let cached = await q.cachedIDs()
         XCTAssertTrue(cached.isDisjoint(with: Set(slow.map(\.id))),
@@ -170,7 +170,7 @@ final class DecodeQueueWindowTests: XCTestCase {
             }
         }
         // The victim must queue behind a blocker that really holds the slot.
-        let blockerHasSlot = await eventually(10) { blockerRunning.withLock { $0 } }
+        let blockerHasSlot = await eventually { blockerRunning.withLock { $0 } }
         XCTAssertTrue(blockerHasSlot)
         let victim = Task {
             try await lane.run { () -> Int in ran.withLock { $0 = true }; return 2 }

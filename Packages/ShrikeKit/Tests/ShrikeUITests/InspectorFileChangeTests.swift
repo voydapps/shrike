@@ -193,7 +193,7 @@ final class InspectorFileChangeTests: XCTestCase {
     }
 
     private func waitFor(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(condition(), "timed out")
     }

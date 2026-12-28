@@ -61,7 +61,7 @@ final class BrowserSelectionCarryTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -73,7 +73,9 @@ final class BrowserSelectionCarryTests: XCTestCase {
     private func browser(count: Int) async throws -> BrowserWindowController {
         for i in 0..<count { try writeJPEG(String(format: "p%02d.jpg", i)) }
         let browser = BrowserWindowController(services: ShrikeServices.makeDefault(), initialFolder: dir)
-        let listed = await waitUntil { browser.contentController.visibleItems.count == count }
+        var hydrated = false
+        browser.onHydratedForTesting = { hydrated = true }
+        let listed = await waitUntil { hydrated && browser.contentController.visibleItems.count == count }
         XCTAssertTrue(listed)
         try await Task.sleep(for: .milliseconds(150))
         let window = try XCTUnwrap(browser.window)

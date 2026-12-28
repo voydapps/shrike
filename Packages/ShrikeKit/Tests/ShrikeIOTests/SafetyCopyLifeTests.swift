@@ -216,7 +216,7 @@ final class SafetyCopyLifeTests: XCTestCase {
             guard turn == 2 else { return turn == 1 }
             let done = DispatchSemaphore(value: 0)
             Task.detached { _ = try? await o.rename(ImageGroup(primary: other), toStem: "renamed"); done.signal() }
-            isFree.withLock { $0 = done.wait(timeout: .now() + 5) == .success }
+            isFree.withLock { $0 = done.wait(timeout: .now() + TestWait.limit) == .success }
             return false
         })
         XCTAssertTrue(isFree.withLock { $0 }, "a rename in the middle of it")

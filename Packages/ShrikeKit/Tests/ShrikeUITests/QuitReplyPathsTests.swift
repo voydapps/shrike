@@ -30,7 +30,7 @@ final class QuitReplyPathsTests: XCTestCase {
         async -> NSApplication.TerminateReply {
         let reply = c.terminateRequest(endSheets: endSheets) { log.replies.append($0) }
         if reply == .terminateLater {
-            for _ in 0..<200 where log.replies.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            await TestWait.until { !log.replies.isEmpty }
             try? await Task.sleep(for: .milliseconds(60))   // a second reply would show up here
         }
         return reply
@@ -241,7 +241,7 @@ final class QuitReplyPathsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(log.replies.isEmpty, "waits while the undo runs")
         ActiveWork.shared.end(token); ended = true
-        for _ in 0..<200 where log.replies.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !log.replies.isEmpty }
         XCTAssertEqual(log.replies, [true])
     }
 
@@ -287,7 +287,7 @@ final class QuitReplyPathsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(log.replies.isEmpty, "waits while the write runs")
         ActiveWork.shared.end(token); ended = true
-        for _ in 0..<200 where log.replies.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !log.replies.isEmpty }
         XCTAssertEqual(log.replies, [true])
     }
 
@@ -302,7 +302,7 @@ final class QuitReplyPathsTests: XCTestCase {
         c.writeTimeoutResponder = { XCTFail("no timeout: the hold is flushed first"); return 0 }
         c.flushOverride = { log.events.append("flush"); hold.set(false); return true }
         XCTAssertEqual(c.terminateRequest { log.replies.append($0) }, .terminateLater)
-        for _ in 0..<200 where log.replies.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !log.replies.isEmpty }
         XCTAssertEqual(log.events, ["flush"])
         XCTAssertEqual(log.replies, [true])
     }

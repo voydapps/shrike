@@ -247,7 +247,7 @@ final class BatchRunnerTests: XCTestCase {
                              output: .folder(root.appendingPathComponent("out")))
         // This is a bounded gate watchdog, not a delay used to order work.
         let watchdog = Task {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: TestWait.duration) } catch { return }
             await gate.release(timedOut: true)
         }
         var final: BatchResult?
@@ -386,7 +386,7 @@ final class BatchRunnerTests: XCTestCase {
         let plan = BatchPlan(items: items, rotate: 1,
                              rename: try RenameTemplate(parsing: "{counter:000}_{name}", counterStart: 7), output: .inPlace)
         let watchdog = Task {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: TestWait.duration) } catch { return }
             stop.stop(); await gate.release(timedOut: true)
         }
         let stream = held.run(plan, stop: stop) // Attach Stop before its controller can release a worker.

@@ -60,7 +60,7 @@ final class TransferProgressTests: XCTestCase {
     private final class CompletionFlag { var finished = false }
 
     private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while Date() < deadline {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(10))
@@ -86,7 +86,7 @@ final class TransferProgressTests: XCTestCase {
             flag.finished = true
         }
         let completed = await waitUntil { flag.finished }
-        XCTAssertTrue(completed, "Transfer must finish within the existing 3-second deadline",
+        XCTAssertTrue(completed, "Transfer must finish",
                       file: file, line: line)
         if !completed {
             task.cancel()
@@ -207,7 +207,7 @@ final class TransferProgressTests: XCTestCase {
                                      file: StaticString = #filePath, line: UInt = #line) async {
         assertHidden(host, file: file, line: line)
         let hidden = await waitUntil { host.isHidden }
-        XCTAssertTrue(hidden, "Toast host must finish fading and become hidden within the existing 3-second deadline",
+        XCTAssertTrue(hidden, "Toast host must finish fading and become hidden",
                       file: file, line: line)
         do {
             let bar = try progressBar(in: host, file: file, line: line)

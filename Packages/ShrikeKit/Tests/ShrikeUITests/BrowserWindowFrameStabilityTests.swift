@@ -102,9 +102,7 @@ final class BrowserWindowFrameStabilityTests: XCTestCase {
                 browser.contentController.setMode(mode)
                 window.orderFront(nil)
                 let start = window.frame
-                for _ in 0..<60 where browser.contentController.allItems.count < urls.count {
-                    try await Task.sleep(for: .milliseconds(50))
-                }
+                await TestWait.until(every: .milliseconds(50)) { browser.contentController.allItems.count >= urls.count }
                 XCTAssertEqual(browser.contentController.allItems.count, urls.count, "listing arrived")
                 await settle(window)
                 browser.select(url: urls[4])

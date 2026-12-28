@@ -41,7 +41,7 @@ final class BrowserSelectionFlickerTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -71,7 +71,7 @@ final class BrowserSelectionFlickerTests: XCTestCase {
         let collection = content.collectionViewForTesting
         collection.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
         let first = content.selectedItems.first?.url
-        let loaded = await waitUntil(20) { content.filmstripPreviewURL == first && content.filmstripPreviewForTesting.image != nil }
+        let loaded = await waitUntil { content.filmstripPreviewURL == first && content.filmstripPreviewForTesting.image != nil }
         XCTAssertTrue(loaded, "the first picture is shown before the walk")
         await browser.waitForInspectorInfo()
 
@@ -103,7 +103,7 @@ final class BrowserSelectionFlickerTests: XCTestCase {
         XCTAssertTrue(content.selectedItems.isEmpty)
         content.setMode(.filmstrip)
         XCTAssertEqual(content.selectedItems.map { $0.url.lastPathComponent }, ["p000.jpg"])
-        let ok = await waitUntil(20) { content.filmstripPreviewForTesting.image != nil }
+        let ok = await waitUntil { content.filmstripPreviewForTesting.image != nil }
         XCTAssertTrue(ok, "the big picture shows it")
         // Leaving and coming back keeps a chosen photo.
         content.collectionViewForTesting.selectionIndexPaths = [IndexPath(item: 2, section: 0)]

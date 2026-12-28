@@ -41,7 +41,7 @@ final class TransferFailureTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }

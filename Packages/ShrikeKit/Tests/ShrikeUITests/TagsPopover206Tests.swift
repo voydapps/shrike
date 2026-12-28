@@ -119,7 +119,7 @@ final class TagsPopover206Tests: XCTestCase {
         defer { controller.cancelOperation(nil) }
         XCTAssertFalse(session.isLoaded)
         XCTAssertFalse(controller.tokenField.isEnabled)
-        let end = Date().addingTimeInterval(5)
+        let end = TestWait.end
         while !session.isLoaded, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(session.isLoaded)
         XCTAssertTrue(controller.tokenField.isEnabled)

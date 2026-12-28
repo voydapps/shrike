@@ -43,7 +43,7 @@ final class BrowserToolbarTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -208,7 +208,7 @@ final class BrowserToolbarTests: XCTestCase {
         let item = try XCTUnwrap(browser.splitController.splitViewItems.last)
         let before = item.isCollapsed
         browser.toolbarToggleInspector(inspector)
-        let flipped = await waitUntil(2) { item.isCollapsed != before }
+        let flipped = await waitUntil { item.isCollapsed != before }
         XCTAssertTrue(flipped, "the Inspector item toggles the inspector")
     }
 
@@ -240,12 +240,18 @@ final class BrowserToolbarTests: XCTestCase {
         defer { browser.close() }
         let window = try XCTUnwrap(browser.window)
         XCTAssertEqual(window.subtitle, "2 photos")
+        let began = ContinuousClock.now
         browser.beginSubtitleLoading()
         XCTAssertEqual(window.subtitle, "", "empty before the count is known")
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(window.subtitle, "", "still empty under 150 ms")
-        let loading = await waitUntil(2) { window.subtitle == "Loading…" }
+        var seen: [String] = []
+        let loading = await waitUntil {
+            if seen.last != window.subtitle { seen.append(window.subtitle) }
+            return window.subtitle == "Loading…"
+        }
+        // When it came, not a look at a fixed time: a busy machine is late for that.
+        XCTAssertGreaterThan(ContinuousClock.now - began, .milliseconds(140), "still empty under 150 ms")
         XCTAssertTrue(loading)
+        XCTAssertEqual(seen, ["", "Loading…"])
     }
 
     // MARK: Migration

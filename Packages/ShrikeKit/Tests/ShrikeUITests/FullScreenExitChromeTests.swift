@@ -59,7 +59,7 @@ final class FullScreenExitChromeTests: XCTestCase {
     /// XCTest's own task allocator ("freed pointer was not the last
     /// allocation"); run-loop turns give the same waits.
     private func waitFor(_ what: String, _ condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }

@@ -117,7 +117,7 @@ final class PrimaryButtonContrastTests: XCTestCase {
             viewer.contentRootForTesting.editModeController.finalizeExit(); viewer.close()
         }
         viewer.setContentSize(NSSize(width: 1200, height: 800))
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = TestWait.end
         while !viewer.canPerform(.editImage), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         guard viewer.canPerform(.editImage) else { return XCTFail("The real photo must be ready to edit") }
         viewer.enterEditMode(landOn: nil); await viewer.waitForEditLoad()

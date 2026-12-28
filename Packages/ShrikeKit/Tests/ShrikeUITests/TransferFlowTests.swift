@@ -71,7 +71,7 @@ final class TransferFlowTests: XCTestCase {
         ShrikeUI.KeyEventSnapshot(key: k, modifiers: mods)
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -109,7 +109,7 @@ final class TransferFlowTests: XCTestCase {
 
         viewer.handleKeySnapshot(key("m"))
         XCTAssertFalse(viewer.transfers.isHUDVisible)
-        let shown = await waitUntil(1) { viewer.transfers.isHUDVisible }
+        let shown = await waitUntil { viewer.transfers.isHUDVisible }
         XCTAssertTrue(shown)
         XCTAssertEqual(viewer.transfers.hud?.rowTitles.first, "Selects, " + (selects.path as NSString).abbreviatingWithTildeInPath)
         viewer.handleKeySnapshot(key("\u{1b}"))
@@ -135,11 +135,11 @@ final class TransferFlowTests: XCTestCase {
         let viewer = viewer(urls, start: 0)
         defer { viewer.close() }
         viewer.handleKeySnapshot(key("m"))
-        _ = await waitUntil(1) { viewer.transfers.isHUDVisible }
+        _ = await waitUntil { viewer.transfers.isHUDVisible }
         XCTAssertTrue(viewer.handleKeySnapshot(key("\u{F703}")))
         XCTAssertNil(viewer.chordPrefix)
         XCTAssertFalse(viewer.transfers.isHUDVisible)
-        let advanced = await waitUntil(2) { viewer.intent.currentIndex == 1 }
+        let advanced = await waitUntil { viewer.intent.currentIndex == 1 }
         XCTAssertTrue(advanced, "→ still navigates after cancelling the chord")
         XCTAssertEqual(viewer.groups.count, 3)
     }

@@ -38,9 +38,8 @@ final class AuditRemediationTests: XCTestCase {
         }
     }
     private func settle(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 {
-            if condition() { return }; try await Task.sleep(for: .milliseconds(10))
-        }
+        await TestWait.until { condition() }
+        if condition() { return }
         XCTFail("Expected asynchronous workflow did not settle")
     }
     func testFilterRemovalPreservesEveryOtherPredicateAndSearch() {
@@ -288,12 +287,12 @@ final class AuditRemediationTests: XCTestCase {
         let scope = ContactSheetScope(allCount: 50, folderName: "Photos", selectedCount: 2)
         let options = ContactSheetOptions(title: "Photos", columns: 3)
         let sheet = ContactSheetSheet.makeForTesting(scope: scope, initial: options) { _ in }
-        for _ in 0..<200 { if await gate.count == 1 { break }; try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { await gate.count == 1 }
         let firstRequests = await gate.count; XCTAssertEqual(firstRequests, 1)
         let oldTask = sheet.previewTaskForTesting
         sheet.stepperForTesting.integerValue = 8; sheet.stepForTesting()
         sheet.updatePreviewForTesting()
-        for _ in 0..<200 { if await gate.count == 2 { break }; try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { await gate.count == 2 }
         await gate.finish(1, image: SaveFlowTests.image(width: 8, height: 8))
         await sheet.waitForPreviewForTesting()
         XCTAssertEqual(sheet.previewForTesting?.size.width, 8)
@@ -313,7 +312,7 @@ final class AuditRemediationTests: XCTestCase {
         let gate = PreviewGate()
         controller.renderOverrideForTesting = { _, _, _ in await gate.request() }
         controller.appendSnapped90(quarters: 1)
-        for _ in 0..<200 { if await gate.count == 1 { break }; try await Task.sleep(for: .milliseconds(5)) }
+        await TestWait.until(every: .milliseconds(5)) { await gate.count == 1 }
         var panels = 0
         viewer.savePanelResponderForTesting = { _, _ in panels += 1; return nil }
         let first = Task { await viewer.saveEditedFile(asPanel: true) }

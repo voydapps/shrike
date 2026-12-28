@@ -130,7 +130,12 @@ final class Pass2bDefectsTests: XCTestCase {
         func controls(in view: NSView) -> [NSSegmentedControl] {
             (view as? NSSegmentedControl).map { [$0] } ?? view.subviews.flatMap(controls)
         }
-        let found = controls(in: try XCTUnwrap(window.contentView?.superview))
+        let frame = try XCTUnwrap(window.contentView?.superview)
+        await TestWait.until {
+            let built = controls(in: frame).compactMap { $0.image(forSegment: 0)?.accessibilityDescription }
+            return built.contains("Previous") && built.contains("Rotate Left")
+        }
+        let found = controls(in: frame)
         for (first, name) in [("Previous", "Photo navigation"), ("Rotate Left", "Rotate photo")] {
             let control = try XCTUnwrap(found.first { $0.image(forSegment: 0)?.accessibilityDescription == first },
                                         "the built toolbar has the \(first) group")

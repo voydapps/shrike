@@ -70,7 +70,7 @@ final class EditExitGuardTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 8,
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit,
                            _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

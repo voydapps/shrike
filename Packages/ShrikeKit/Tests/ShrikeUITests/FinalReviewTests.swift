@@ -104,7 +104,7 @@ final class FinalReviewTests: XCTestCase {
         let groups = files.dropFirst().map { ImageGroup(primary: $0) }
         let receipt = await one.fileOps.trashEach(Array(groups))
         XCTAssertEqual(receipt.items.count, count - 1)
-        let areGone = await WidthPhotos.wait(30) { other.groups.count == 1 }
+        let areGone = await WidthPhotos.wait { other.groups.count == 1 }
         XCTAssertTrue(areGone, "\(other.groups.count) listed after the Delete")
         await quiet(other)
         let removed = one.list.remove(primaries: Set(groups.map(\.primary)))
@@ -112,7 +112,7 @@ final class FinalReviewTests: XCTestCase {
         one.undoTrash(receipt, removed: removed)
         await one.waitForPendingTrash()
         print("BACK \(count) photos: the Undo took \(Int(Date().timeIntervalSince(begun) * 1000)) ms")
-        let areBack = await WidthPhotos.wait(20) { other.groups.count == count }
+        let areBack = await WidthPhotos.wait { other.groups.count == count }
         XCTAssertTrue(areBack, "\(other.groups.count) of \(count) listed")
     }
 

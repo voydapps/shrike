@@ -74,7 +74,7 @@ final class GridCellLookTests: XCTestCase {
         return comps.prefix(3).map { Int(($0 * 255).rounded()) }
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }

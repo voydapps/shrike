@@ -12,7 +12,7 @@ final class AnimationClockTests: XCTestCase {
             withExtendedLifetime(held) {}; ticks += 1; return true
         }
         token = nil
-        for _ in 0..<100 { if ticks > 0 { break }; try await Task.sleep(for: .milliseconds(5)) }
+        await TestWait.until(every: .milliseconds(5)) { ticks > 0 }
         XCTAssertGreaterThan(ticks, 0)
         clock.invalidate(); XCTAssertNil(weakToken)
         let stopped = ticks

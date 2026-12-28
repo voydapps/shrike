@@ -122,7 +122,7 @@ final class FileWorkGateTests: XCTestCase {
         let bin = FakeTrash(folder: tmp.url.appendingPathComponent("_trash"))
         let ops = FileOps(metadata: nil, backups: nil, watchers: nil, trashItem: { hanging.fulfill(); answer.wait(); return try bin.trash($0) })
         let trash = Task { try await ops.trash([ImageGroup(primary: photo)]) }
-        await fulfillment(of: [hanging], timeout: 20)
+        await fulfillment(of: [hanging], timeout: TestWait.limit)
         let status = FileWorkStatus.current
         XCTAssertEqual(status?.work, .trash)
         XCTAssertEqual(status?.file, photo)

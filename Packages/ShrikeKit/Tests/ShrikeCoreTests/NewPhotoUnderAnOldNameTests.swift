@@ -30,7 +30,7 @@ final class NewPhotoUnderAnOldNameTests: XCTestCase {
         await queue.setNavigation(list: sources, currentIndex: 0)
         let first = try await queue.jumpToEntry(index: 0).image.width
         XCTAssertEqual(first, 400)
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = TestWait.end
         while await !queue.dimensionCacheContains(id: sources[0].id), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: try photo(".new.jpg", 1600))
         await queue.setNavigation(list: [sources[1]], currentIndex: 0)      // out of the cache; the size is remembered

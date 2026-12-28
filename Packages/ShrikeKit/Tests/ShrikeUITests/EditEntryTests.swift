@@ -60,9 +60,7 @@ final class EditEntryTests: XCTestCase {
     }
 
     private func waitFor(_ what: String, _ condition: () -> Bool) async throws {
-        for _ in 0..<300 where !condition() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await TestWait.until { condition() }
         XCTAssertTrue(condition(), "timed out waiting for \(what)")
     }
 

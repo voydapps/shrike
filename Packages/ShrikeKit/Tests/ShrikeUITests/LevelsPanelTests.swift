@@ -612,9 +612,9 @@ final class LevelsPanelTests: XCTestCase {
         let (c, _) = controller(Self.tinted())
         let p = try panel(c)
         await c.settleLevelsHistogramForTesting()
-        for _ in 0..<2500 where p._histogramView.state.data == nil {
+        await TestWait.until(every: .milliseconds(2)) {
             await c.settleLevelsHistogramForTesting()
-            try await Task.sleep(nanoseconds: 2_000_000)
+            return p._histogramView.state.data != nil
         }
         XCTAssertNotNil(p._histogramView.state.data)
         p.setChannel(.blue)
@@ -672,7 +672,7 @@ final class LevelsPanelTests: XCTestCase {
         c.finalizeExit()
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 8, _ condition: () -> Bool) async throws {
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() > deadline { XCTFail("timed out: \(label)"); return }

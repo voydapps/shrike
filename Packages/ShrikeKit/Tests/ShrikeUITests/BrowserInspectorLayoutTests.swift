@@ -93,7 +93,7 @@ final class BrowserInspectorLayoutTests: XCTestCase {
         browser.contentController.selectAll()
         let pane = browser.inspectorForTesting.view
         var preview: InspectorPreviewImageView?
-        let found = Date().addingTimeInterval(5)
+        let found = TestWait.end
         while preview == nil, Date() < found {
             window.contentView?.layoutSubtreeIfNeeded()
             preview = find(InspectorPreviewImageView.self, in: pane)

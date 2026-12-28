@@ -454,7 +454,7 @@ final class SidebarNavigationTests: XCTestCase {
         tree.dataSource.didListFolder = { listed.append($0.standardizedFileURL.path) }
         func settle(_ folder: URL) async throws {
             let want = folder.standardizedFileURL.path
-            let deadline = Date().addingTimeInterval(8)
+            let deadline = TestWait.end
             while Date() < deadline {
                 await tree.selectTask?.value
                 if let node = selectedNode(tree), node.kind != .favorite,
@@ -514,19 +514,25 @@ final class SidebarNavigationTests: XCTestCase {
         let (tree, window, _) = makeTree(); defer { window.close() }
         _ = tree.view
         let outline = tree.outlineViewForTesting
+        let slowDisk = DispatchSemaphore(value: 0)
+        defer { slowDisk.signal() }
         tree.dataSource.lister = { folder, hidden in
-            if folder.lastPathComponent == "A" { Thread.sleep(forTimeInterval: 0.9) }   // simulated slow read of A, so the test can race B past it
+            // The read of A ends when the test has seen the spinner.
+            if folder.lastPathComponent == "A" { _ = slowDisk.wait(timeout: .now() + TestWait.limit); slowDisk.signal() }
             return try FolderTreeDataSource.readSubfolders(of: folder, showHidden: hidden)
         }
         let volume = try XCTUnwrap(tree.dataSource.locationsSection?.children.first { $0.kind == .volume })
         outline.expandItem(volume); await tree.loadTask?.value
         let a = try XCTUnwrap(volume.children.first { $0.title == "A" })
+        let began = ContinuousClock.now
         outline.expandItem(a)
         let cell = try XCTUnwrap(tree.cellForTesting(row: outline.row(forItem: a)))
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertFalse(cell.isShowingSpinner, "nothing under 300 ms")
-        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertFalse(cell.isShowingSpinner, "nothing at once")
+        await TestWait.until { cell.isShowingSpinner }
+        // When it came, not a look at a fixed time: a busy machine is late for that.
+        XCTAssertGreaterThan(ContinuousClock.now - began, .milliseconds(290), "nothing under 300 ms")
         XCTAssertTrue(cell.isShowingSpinner, "after 300 ms")
+        slowDisk.signal()
         await tree.loadTask?.value
         XCTAssertFalse(tree.cellForTesting(row: outline.row(forItem: a))?.isShowingSpinner ?? false, "gone when the read ends")
     }

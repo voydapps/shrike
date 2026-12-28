@@ -102,7 +102,7 @@ final class TagEditorTests: XCTestCase {
     }
 
     private func waitFor(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while Date() < deadline {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(10))
@@ -196,7 +196,7 @@ final class TagEditorTests: XCTestCase {
         XCTAssertTrue(loaded, "the popover's tags are read off the main actor")
         session.add(["Client"])
         await FinderTagWriter.shared.flush()
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while viewer.fileBadges[a]?.tags.isEmpty ?? true, Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -204,7 +204,7 @@ final class TagEditorTests: XCTestCase {
         XCTAssertEqual(viewer.positionMarks(for: 0).tags.map(\.name), ["Client"])
         viewer.windowUndoManager.undo()
         await FinderTagWriter.shared.flush(); XCTAssertEqual(FinderTags.read(a), [])
-        let cleared = Date().addingTimeInterval(2)
+        let cleared = TestWait.end
         while !(viewer.fileBadges[a]?.tags.isEmpty ?? true), Date() < cleared {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -327,7 +327,7 @@ final class TagEditorTests: XCTestCase {
     }
 
     private func untilTokenState(_ description: String, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), description)
     }

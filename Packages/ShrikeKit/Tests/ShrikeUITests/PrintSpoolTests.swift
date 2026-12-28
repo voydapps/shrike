@@ -221,7 +221,7 @@ final class PrintSpoolTests: XCTestCase {
         let browser = BrowserWindowController(services: services, initialFolder: photos)
         defer { browser.close() }
         func wait(_ condition: () -> Bool) async -> Bool {
-            let end = Date().addingTimeInterval(8)
+            let end = TestWait.end
             while Date() < end { if condition() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
             return condition()
         }
@@ -559,7 +559,7 @@ final class PrintSpoolTests: XCTestCase {
         PrintController.start(urls: [from], window: nil)
         onItsWay.open()
         await moving.value
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while PrintController.lastForTesting === before, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let job = try XCTUnwrap(PrintController.lastForTesting)
         XCTAssertFalse(job === before)

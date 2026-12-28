@@ -113,7 +113,7 @@ final class EditRecipeWritesTests: XCTestCase {
             c.onExitOutcome = { exited = $0 == .exited }
             if switchTool { c.selectTool(.color); await c.settleForTesting() }
             c.done()
-            for _ in 0..<200 where !exited && saves == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            await TestWait.until { exited || saves > 0 }
             XCTAssertTrue(exited)
             XCTAssertEqual(saves, 0, "Undo must not be silently undone when finishing")
             let operations = await recipe.snapshot()
@@ -139,7 +139,7 @@ final class EditRecipeWritesTests: XCTestCase {
             c.onExitOutcome = { exited = $0 == .exited }
             if switchTool { c.selectTool(.color); await c.settleForTesting() }
             c.done()
-            for _ in 0..<200 where !exited && saves == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            await TestWait.until { exited || saves > 0 }
             XCTAssertTrue(exited)
             XCTAssertEqual(saves, 0)
             let operations = await recipe.snapshot()
@@ -182,7 +182,7 @@ final class EditRecipeWritesTests: XCTestCase {
         var saves = 0
         c.onSaveRequested = { saves += 1 }
         c.done()
-        for _ in 0..<200 where saves == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { saves > 0 }
         XCTAssertEqual(saves, 1)
         let operations = await c.recipe!.snapshot()
         XCTAssertEqual(operations.count, 1, "Redo restores one resize, with no implicit duplicate")
@@ -202,7 +202,7 @@ final class EditRecipeWritesTests: XCTestCase {
             return await renderer.render(recipe: EditRecipe(operations: snapshot), from: original, qualityHint: hint)
         }
         let panel = try applyHalfSize(c)
-        for _ in 0..<200 where gate == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { gate != nil }
         panel._widthField.stringValue = "100"
         _ = panel._widthField.sendAction(panel._widthField.action, to: panel._widthField.target)
         gate?.resume()
@@ -237,7 +237,7 @@ final class EditRecipeWritesTests: XCTestCase {
             c.onExitOutcome = { exited = $0 == .exited }
             if switchTool { c.selectTool(.color); await c.settleForTesting() }
             c.done()
-            for _ in 0..<200 where !exited && saves == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            await TestWait.until { exited || saves > 0 }
             XCTAssertTrue(exited)
             XCTAssertEqual(saves, 0)
             let operations = await recipe.snapshot()
@@ -266,7 +266,7 @@ final class EditRecipeWritesTests: XCTestCase {
             return await renderer.render(recipe: EditRecipe(operations: snapshot), from: original, qualityHint: hint)
         }
         c.revertPendingEdits()
-        for _ in 0..<200 where gate == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { gate != nil }
         c.cropOverlay.setRectFromImageSpace(CGRect(x: 0, y: 0, width: 100, height: 75))
         gate?.resume()
         await c.settleForTesting()
@@ -358,7 +358,7 @@ final class EditRecipeWritesTests: XCTestCase {
         c.selectTool(.crop)
         await c.settleForTesting()
         c.done()
-        for _ in 0..<200 where saves == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { saves > 0 }
         XCTAssertEqual(saves, 1)
         let ops = await c.recipe!.snapshot()
         XCTAssertEqual(ops.count, 1)
@@ -431,7 +431,7 @@ final class EditRecipeWritesTests: XCTestCase {
         await c.waitForToolTransitionForTesting()
         let resize = try XCTUnwrap(c._installedToolForTesting as? ResizePanel)
         XCTAssertEqual(resize.sourcePixelSize, CGSize(width: 200, height: 300))
-        for _ in 0..<200 where gate == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { gate != nil }
         XCTAssertNotNil(gate)
         c.selectTool(.crop)
         c.cropOverlay.setRectFromImageSpace(CGRect(x: 0, y: 0, width: 100, height: 150))
@@ -518,8 +518,9 @@ final class EditRecipeWritesTests: XCTestCase {
         // Wait for the controller's own idle event (the real 500 ms timer), not a guess at
         // how long it takes: a fixed sleep failed on a loaded CI machine.
         var idle = c.coalesceIdleForTesting
-        for _ in 0..<200 where idle == nil || idle == staleIdle {
-            try await Task.sleep(for: .milliseconds(10)); idle = c.coalesceIdleForTesting
+        await TestWait.until {
+            idle = c.coalesceIdleForTesting
+            return idle != nil && idle != staleIdle
         }
         var idleTask = try XCTUnwrap(idle, "the first slider move starts the idle timer")
         // A later write cancels and replaces the timer: follow it until the last one has run out.
@@ -627,7 +628,7 @@ final class EditRecipeWritesTests: XCTestCase {
         defer { viewer.close() }
         viewer.setContentSize(NSSize(width: 900, height: 700))
         let content = viewer.contentRootForTesting
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         func readyForEdit() -> Bool {
             content.imageView.image != nil && !content.imageView.isCurrentImagePlaceholder
                 && viewer.displayedItem?.listIndex == 0 && viewer.displayedItem?.group.primary == url

@@ -69,7 +69,7 @@ final class BatchColumnLayoutTests: XCTestCase {
         } else {
             model.form.format = .png
         }
-        for _ in 0..<500 where !model.canRun { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { model.canRun }
         model.run()
         await model.waitForRun()
         XCTAssertEqual(model.phase, .done)

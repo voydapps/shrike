@@ -98,7 +98,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         browser.fileOps = ops()
         browser.transfers.slots = DestinationSlots(defaults: makeTestDefaults())
         browser.transfers.conflictResponder = { _ in ConflictAnswer(.replace) }
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while browser.contentController.visibleItems.count != count, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(browser.contentController.visibleItems.count, count)
         lastBrowser = browser
@@ -222,7 +222,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     }
 
     private func wait(_ condition: () async -> Bool) async {
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while await !condition() {
             if Date() > deadline { return XCTFail("waited too long") }
             try? await Task.sleep(for: .milliseconds(10))
@@ -413,7 +413,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             defer { window.close() }
             let browser = try await browser(3), other = BrowserWindowController(services: services(), initialFolder: target)
             defer { browser.close(); other.close() }
-            let deadline = Date().addingTimeInterval(8)
+            let deadline = TestWait.end
             while other.contentController.visibleItems.count != 3, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(other.contentController.visibleItems.count, 3)
             other.stopWatching()   // the Browser of that folder does not list it again
@@ -466,7 +466,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         let toast = await press(window)
         XCTAssertEqual(toast, "Couldn't rotate “a.jpg”. It was moved or changed meanwhile.")
         XCTAssertEqual(turns(target), "a.jpg:1")
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = TestWait.end
         while window.redrawCount == 0, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
         _ = await press(window)
         XCTAssertEqual(turns(target), "a.jpg:6")
@@ -1366,7 +1366,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         let viewer = ViewerWindow(groups: urls.map { ImageGroup(primary: $0) }, startIndex: 0, services: services())
         viewer.fileOps = ops()
         defer { viewer.close() }
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = TestWait.end
         while !viewer.groups.isEmpty, Date() < deadline {
             viewer.dispatch(.deleteToTrash)
             await Task.yield()

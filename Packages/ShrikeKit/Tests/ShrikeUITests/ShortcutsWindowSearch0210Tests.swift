@@ -76,11 +76,14 @@ final class ShortcutsWindowSearch0210Tests: XCTestCase {
             controller.show()
             let window = try XCTUnwrap(controller.window)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            let focused = TestWait.end
+            while !(window.firstResponder is NSTextView), Date() < focused { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
             let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "round \(round): a field editor is first responder")
             let field = try XCTUnwrap(editor.delegate as? NSTextField, "round \(round): it belongs to the search field")
             XCTAssertTrue(field.isEditable)
             editor.insertText("zoom", replacementRange: NSRange(location: NSNotFound, length: 0))
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            let typed = TestWait.end
+            while controller.modelForTesting.query != "zoom", Date() < typed { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
             XCTAssertEqual(controller.modelForTesting.query, "zoom", "round \(round): typing reached the model")
             window.close()
         }
@@ -109,7 +112,7 @@ final class ShortcutsWindowSearch0210Tests: XCTestCase {
         NotificationCenter.default.post(name: .shrikeChromePreferencesChanged, object: nil)
 
         func settle(_ predicate: () -> Bool) {
-            let deadline = Date().addingTimeInterval(1)
+            let deadline = TestWait.end
             while !predicate(), Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             }

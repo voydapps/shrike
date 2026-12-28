@@ -61,7 +61,7 @@ final class DecodeQueueFarRetryTests: XCTestCase {
         keys.map { TestImageSource(key: $0, decodeDelayMS: 0) }
     }
 
-    private func eventually(_ timeout: TimeInterval = 5, _ condition: () async -> Bool) async -> Bool {
+    private func eventually(_ timeout: TimeInterval = TestWait.limit, _ condition: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await condition() { return true }

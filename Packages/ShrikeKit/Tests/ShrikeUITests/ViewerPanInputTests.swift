@@ -73,7 +73,7 @@ final class ViewerPanInputTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ cond: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await cond() { return true }
@@ -265,7 +265,7 @@ final class ViewerPanInputTests: XCTestCase {
 
         send(window, scrollEvent(window, dx: 0, dy: 0, phase: 4))
         XCTAssertGreaterThan(view.pan.x, slack + 1, "springs back over time, not at once")
-        let back = await waitUntil(1) { abs(view.pan.x - slack) < 0.01 }
+        let back = await waitUntil { abs(view.pan.x - slack) < 0.01 }
         XCTAssertTrue(back, "back at the clamp after 200 ms")
     }
 

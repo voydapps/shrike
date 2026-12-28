@@ -361,7 +361,7 @@ final class RotateDirectionTests: XCTestCase {
         // `viewer()` helper sets the canvas image by hand, so the canvas
         // cannot tell us when that decode is done. Wait for the real
         // condition: the viewer's opening navigation task has finished.
-        let opened = Date().addingTimeInterval(10)
+        let opened = TestWait.end
         while !viewer.navCoalescer.isIdle, Date() < opened {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -371,7 +371,7 @@ final class RotateDirectionTests: XCTestCase {
         XCTAssertTrue(content.isEditModeActive)
         XCTAssertTrue(viewer.handleKeySnapshot(key("l", 37, .command)))
         let recipe = try XCTUnwrap(content.editModeController.recipe)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while await recipe.operations.isEmpty, Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -380,7 +380,7 @@ final class RotateDirectionTests: XCTestCase {
         // The preview: a 48 × 64 picture, counter-clockwise, and the view
         // itself is not turned on top of it.
         var preview: CGImage?
-        let turned = Date().addingTimeInterval(3)
+        let turned = TestWait.end
         while Date() < turned {
             if let image = viewer.imageViewForTesting.image, image.width == 48 { preview = image; break }
             try await Task.sleep(for: .milliseconds(10))

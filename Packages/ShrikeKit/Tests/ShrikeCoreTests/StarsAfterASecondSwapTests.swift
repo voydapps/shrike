@@ -114,10 +114,10 @@ final class StarsAfterASecondSwapTests: XCTestCase {
         }
         let all = [a, b] + rest, a = self.a
         let slow = Task.detached { _ = await store.records(for: all) }
-        await fulfillment(of: [began], timeout: 10)
+        await fulfillment(of: [began], timeout: TestWait.limit)
         let rated = expectation(description: "rated")
         let rating = Task.detached { try await store.setRating(3, for: a); rated.fulfill() }
-        await fulfillment(of: [rated], timeout: 5)
+        await fulfillment(of: [rated], timeout: TestWait.limit)
         for _ in 0..<4 { slowDisk.signal() }
         await slow.value
         try await rating.value

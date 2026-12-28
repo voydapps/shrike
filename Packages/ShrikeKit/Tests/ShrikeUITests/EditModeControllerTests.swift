@@ -161,7 +161,7 @@ final class EditModeControllerTests: XCTestCase {
 
         c.attemptExit(reason: .userToggled)
 
-        await fulfillment(of: [expect], timeout: 2.0)
+        await fulfillment(of: [expect], timeout: TestWait.limit)
         XCTAssertEqual(outcomes, [.exited],
                        "Clean recipe must bypass the modal and resolve to .exited")
         XCTAssertFalse(c.isActive,
@@ -179,7 +179,7 @@ final class EditModeControllerTests: XCTestCase {
         }
 
         c.attemptExit(reason: .userToggled)
-        await fulfillment(of: [expect], timeout: 1.0)
+        await fulfillment(of: [expect], timeout: TestWait.limit)
         XCTAssertEqual(outcomes, [.exited])
     }
 

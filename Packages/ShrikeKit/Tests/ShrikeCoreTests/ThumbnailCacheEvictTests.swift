@@ -142,17 +142,17 @@ final class ThumbnailCacheEvictTests: XCTestCase {
         var cache: ThumbnailCache? = try ThumbnailCache(diskURL: tmp.url.appendingPathComponent("cache"))
         weak var weakCache = cache
         var ticker: Task<Void, Never>?
-        for _ in 0..<200 where ticker == nil {
+        await TestWait.until {
             ticker = await cache?.evictionTickerForTesting
-            if ticker == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+            return ticker != nil
         }
         let task = try XCTUnwrap(ticker)
         cache = nil
-        for _ in 0..<50 where weakCache != nil { await Task.yield() }
+        await TestWait.until { weakCache == nil }
         XCTAssertNil(weakCache)
         let ended = await withTaskGroup(of: Bool.self) { group in
             group.addTask { await task.value; return true }
-            group.addTask { try? await Task.sleep(nanoseconds: 5_000_000_000); return false }   // timeout racer: only runs out if the real event never comes
+            group.addTask { try? await Task.sleep(for: TestWait.duration); return false }   // timeout racer: only runs out if the real event never comes
             let first = await group.next() ?? false
             group.cancelAll()
             return first

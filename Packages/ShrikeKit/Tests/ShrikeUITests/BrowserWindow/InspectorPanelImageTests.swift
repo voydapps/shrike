@@ -40,7 +40,7 @@ final class InspectorPanelImageTests: XCTestCase {
         view.image.map { Int($0.size.width) } // NSImage(cgImage:size:.zero) takes the pixel size
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -67,7 +67,7 @@ final class InspectorPanelImageTests: XCTestCase {
 
     func testAnUncachedStepKeepsThePreviousSharpPictureUntilTheSharpOneLands() async {
         let view = InspectorPreviewImageView()
-        view.standInDelay = .seconds(30) // never within this test
+        view.standInDelay = .seconds(300) // never within this test
         // B's sharp read is held by the test (not timed), so "still A" is
         // checked while the read is really in flight on any machine.
         let gate = PanelReadGate()
@@ -83,7 +83,7 @@ final class InspectorPanelImageTests: XCTestCase {
         XCTAssertEqual(shownWidth(view), 720, "A stays while B's sharp picture is read")
         XCTAssertFalse(view.isShowingSharp, "B is not shown yet")
         var started = false
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !started, Date() < deadline {
             started = await gate.entered
             if !started { try? await Task.sleep(for: .milliseconds(5)) }
@@ -123,7 +123,7 @@ final class InspectorPanelImageTests: XCTestCase {
 
     func testTheFirstPhotoHasNothingToHoldSoTheStandInShowsAtOnce() async {
         let view = InspectorPreviewImageView()
-        view.standInDelay = .seconds(30)
+        view.standInDelay = .seconds(300)
         let lookups = InspectorPreviewImageView.Lookups(
             quick: { _ in panelTestCG(120) },
             loadSharp: { _ in
@@ -131,8 +131,8 @@ final class InspectorPanelImageTests: XCTestCase {
                 return panelTestCG(721)
             })
         view.show(panelTestURL(1), lookups: lookups)
-        let landed = await waitUntil(2) { view.quickShows == 1 }
-        XCTAssertTrue(landed, "no 30 s wait with nothing sharp to hold")
+        let landed = await waitUntil { view.quickShows == 1 }
+        XCTAssertTrue(landed, "no 300 s wait with nothing sharp to hold")
         await view.waitForLoad()
         XCTAssertTrue(view.isShowingSharp)
     }
@@ -226,7 +226,7 @@ final class InspectorPanelImageTests: XCTestCase {
         browser.onHydratedForTesting = { hydrated = true }
         let listed = await waitUntil { hydrated && browser.contentController.allItems.count == 2 }
         XCTAssertTrue(listed)
-        browser.headerWait = .seconds(5)
+        browser.headerWait = TestWait.duration
         browser.window?.contentView?.layoutSubtreeIfNeeded()
         let cache = browser.services.thumbnailCache
         let px = InspectorPreviewImageView.maxPixelSize

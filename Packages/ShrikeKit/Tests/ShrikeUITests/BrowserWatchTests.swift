@@ -29,7 +29,7 @@ final class BrowserWatchTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -90,7 +90,7 @@ final class BrowserWatchTests: XCTestCase {
             })
         defer { browser.close() }
         browser.navigate(to: folder)
-        let relisted = await waitUntil(6) { calls.withLock { $0 } >= 2 }
+        let relisted = await waitUntil { calls.withLock { $0 } >= 2 }
         XCTAssertTrue(relisted, "the late file's change must list the folder again (listings: \(calls.withLock { $0 }))")
     }
 
@@ -206,7 +206,7 @@ final class BrowserListedContentChangeTests: XCTestCase {
             let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, way)
             editor.insertText("three", replacementRange: NSRange(location: NSNotFound, length: 0))
             editor.insertText(",", replacementRange: NSRange(location: NSNotFound, length: 0))
-            let end = Date().addingTimeInterval(5)
+            let end = TestWait.end
             while !session.commonTags.contains("three"), Date() < end { try await Task.sleep(for: .milliseconds(5)) }
             controller.applyRemovals()   // the field asks for it a moment after each change
             XCTAssertEqual(session.commonTags, way == "color" ? old + [controller.toggles[0].tag0.name, "three"] : old + ["three"], way)

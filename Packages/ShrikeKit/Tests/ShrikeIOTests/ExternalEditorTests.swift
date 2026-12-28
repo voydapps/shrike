@@ -147,7 +147,7 @@ final class ExternalEditorTests: XCTestCase {
         let expectation = expectation(forNotification: ExternalEditorRegistry.didChangeNotification,
                                       object: registry)
         try registry.add(ExternalEditor(displayName: "A", bundleIdentifier: "com.example.a"))
-        wait(for: [expectation], timeout: 1)
+        wait(for: [expectation], timeout: TestWait.limit)
     }
 
     // MARK: Launch + missing apps

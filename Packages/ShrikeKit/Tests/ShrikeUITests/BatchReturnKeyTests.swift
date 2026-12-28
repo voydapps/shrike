@@ -68,7 +68,7 @@ final class BatchReturnKeyTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if condition() { return true }
@@ -137,7 +137,7 @@ final class BatchReturnKeyTests: XCTestCase {
     private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
 
     private func runStarted(_ batch: BatchWindowController) async -> Bool {
-        await waitUntil(1) { batch.model.phase != .form }
+        await waitUntil { batch.model.phase != .form }
     }
 
     // MARK: Return in a field: the field editor path
@@ -153,6 +153,7 @@ final class BatchReturnKeyTests: XCTestCase {
         XCTAssertTrue(settled)
         editor.keyDown(with: try currentKey(window, "\r", 36))
         await settle()
+        await TestWait.until { !isEditing(window) }
         XCTAssertEqual(batch.model.phase, .form, "the first Return only commits the field")
         XCTAssertEqual(batch.model.form.template, "{name}-rx", "the typed value is kept")
         XCTAssertFalse(isEditing(window), "the field is committed and no longer edited")
@@ -174,6 +175,7 @@ final class BatchReturnKeyTests: XCTestCase {
             let event = try currentKey(window, chars, code)
             if code == 36 { editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) } else { editor.keyDown(with: event) }
             await settle()
+            await TestWait.until { !isEditing(window) }
             XCTAssertEqual(batch.model.phase, .form, "key \(code) only commits the field")
             XCTAssertFalse(isEditing(window))
             batch.close()
@@ -191,6 +193,7 @@ final class BatchReturnKeyTests: XCTestCase {
         let editor = try edit(try numberField(window), window, type: "1")
         editor.keyDown(with: try currentKey(window, "\r", 36))
         await settle()
+        await TestWait.until { !isEditing(window) }
         XCTAssertEqual(batch.model.phase, .form, "the first Return only commits the size")
         XCTAssertFalse(isEditing(window))
         let again = await waitUntil { batch.model.canRun }
@@ -213,6 +216,7 @@ final class BatchReturnKeyTests: XCTestCase {
         XCTAssertTrue(settled)
         XCTAssertTrue(window.performKeyEquivalent(with: try currentKey(window, "\r", 36)), "the key is used")
         await settle()
+        await TestWait.until { !isEditing(window) }
         XCTAssertEqual(batch.model.phase, .form, "Return while the field is edited only commits it")
         XCTAssertEqual(batch.model.form.template, "{name}-rx")
         XCTAssertFalse(isEditing(window))
@@ -251,7 +255,7 @@ final class BatchReturnKeyTests: XCTestCase {
         try edit(try numberField(window), window, type: "1")
         _ = window.performKeyEquivalent(with: try currentKey(window, "\r", 36, .command))
         XCTAssertEqual(batch.model.form.resizeValue, typed, "the key committed the typed size first")
-        let started = await waitUntil(3) { batch.model.phase != .form }
+        let started = await waitUntil { batch.model.phase != .form }
         XCTAssertTrue(started, "the run starts once the preview is current")
         await batch.model.waitForRun()
     }
@@ -265,6 +269,7 @@ final class BatchReturnKeyTests: XCTestCase {
         batch.model.requestRunWhenCurrent()
         batch.model.form.counterStart = 6
         await batch.model.waitForPreview()
+        await TestWait.until { batch.model.canRun }
         await settle()
         XCTAssertTrue(batch.model.canRun)
         XCTAssertEqual(batch.model.phase, .form, "no run after a later change")
@@ -278,6 +283,7 @@ final class BatchReturnKeyTests: XCTestCase {
         XCTAssertEqual(batch.model.form.template, "{name}-rx", "typing reaches the form live")
         XCTAssertTrue(window.performKeyEquivalent(with: try currentKey(window, "\u{1b}", 53)))
         await settle()
+        await TestWait.until { !isEditing(window) }
         XCTAssertTrue(BatchWindowController.current === batch, "Esc in a field does not close the window")
         XCTAssertFalse(isEditing(window), "the edit is cancelled")
         XCTAssertEqual(batch.model.form.template, "{name}-r", "the value from before the edit is back")
@@ -301,6 +307,7 @@ final class BatchReturnKeyTests: XCTestCase {
             let esc = try currentKey(window, "\u{1b}", 53)
             if keyPass { _ = window.performKeyEquivalent(with: esc) } else { editor.keyDown(with: esc) }
             await settle()
+            await TestWait.until { !isEditing(window) }
             XCTAssertTrue(BatchWindowController.current === batch, "\(tag): Esc in a field does not close the window")
             XCTAssertFalse(isEditing(window), "\(tag): the edit is cancelled")
             batch.close()
@@ -361,9 +368,11 @@ final class BatchReturnKeyTests: XCTestCase {
         // Typing, a pause (the next event, as on screen), then Cmd-Z.
         _ = try edit(template, window, type: "q")
         await settle()
+        await TestWait.until { batch.model.form.template == before + "q" }
         XCTAssertEqual(batch.model.form.template, before + "q")
         XCTAssertTrue(editUndo(window, "template after a pause"))
         await settle()
+        await TestWait.until { batch.model.form.template == before }
         XCTAssertEqual(batch.model.form.template, before)
         XCTAssertEqual(template.stringValue, before)
         window.makeFirstResponder(nil)

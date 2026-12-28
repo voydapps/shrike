@@ -114,7 +114,7 @@ final class QuitLiveQuestionTests: XCTestCase {
         XCTAssertEqual(c.quitPlan, .later)
         let reply = c.terminateRequest(endSheets: {}) { seen.replies.append($0) }
         XCTAssertEqual(reply, .terminateLater)
-        for _ in 0..<1500 where seen.replies.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !seen.replies.isEmpty }
         XCTAssertEqual(seen.replies, [true], "the question closed by itself and the quit went on, once")
         XCTAssertEqual(seen.ends, [WindowCoordinator.workFinishedWhileAsking])
         XCTAssertNotEqual(model.phase, .running)
@@ -143,7 +143,8 @@ final class QuitLiveQuestionTests: XCTestCase {
         }
         _ = c.terminateRequest(endSheets: {}) { seen.replies.append($0) }
         var texts: [String] = []
-        for _ in 0..<1500 where seen.replies.isEmpty {
+        let end = TestWait.end
+        while seen.replies.isEmpty, Date() < end {
             try await Task.sleep(for: .milliseconds(10))
             if let text = shown?.informativeText, texts.last != text { texts.append(text) }
         }
@@ -165,14 +166,14 @@ final class QuitLiveQuestionTests: XCTestCase {
         }
         var secondReplies: [Bool] = []
         XCTAssertEqual(c.terminateRequest(endSheets: {}) { seen.replies.append($0) }, .terminateLater)
-        for _ in 0..<200 where seen.answer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await TestWait.until(every: .milliseconds(5)) { seen.answer != nil }
         XCTAssertTrue(c.isQuitFlowRunning)
         var endedSheets = false
         XCTAssertEqual(c.terminateRequest(endSheets: { endedSheets = true }) { secondReplies.append($0) },
                        .terminateCancel)
         XCTAssertFalse(endedSheets)
         seen.answer?(.alertFirstButtonReturn)   // added reversed: Cancel (index 1) is added first
-        for _ in 0..<200 where seen.replies.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        await TestWait.until(every: .milliseconds(5)) { !seen.replies.isEmpty }
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(presented, 1)
         XCTAssertEqual(seen.replies, [false])
@@ -205,7 +206,7 @@ final class QuitLiveQuestionTests: XCTestCase {
             return { completion($0) }
         }
         _ = c.terminateRequest(endSheets: {}) { seen.replies.append($0) }
-        for _ in 0..<300 where seen.replies.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !seen.replies.isEmpty }
         XCTAssertEqual(seen.replies, [true])
         XCTAssertEqual(timeoutTitles, [QuitQuestion.stopTimeoutTitle])
     }
@@ -232,7 +233,7 @@ final class QuitLiveQuestionTests: XCTestCase {
             return { completion($0) }
         }
         _ = c.terminateRequest(endSheets: {}) { seen.replies.append($0) }
-        for _ in 0..<300 where seen.replies.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !seen.replies.isEmpty }
         XCTAssertEqual(seen.replies, [true])
         XCTAssertEqual(timeouts.map(\.0), [QuitQuestion.shortWorkTimeoutTitle])
         XCTAssertEqual(timeouts.map(\.1), [QuitQuestion.shortWorkTimeoutInformation])
@@ -264,7 +265,8 @@ final class QuitLiveQuestionTests: XCTestCase {
         _ = c.terminateRequest(endSheets: {}) { seen.replies.append($0) }
         var sheetSeen: NSWindow?
         var texts: [String] = []
-        for _ in 0..<1500 where seen.replies.isEmpty {
+        let end = TestWait.end
+        while seen.replies.isEmpty, Date() < end {
             try await Task.sleep(for: .milliseconds(5))
             if let sheet = host.attachedSheet {
                 sheetSeen = sheet
@@ -314,7 +316,8 @@ final class QuitLiveQuestionTests: XCTestCase {
                                   buttons: QuitQuestion.timeoutButtons, on: nil)
         }
         var panel: NSWindow?
-        for _ in 0..<100 where panel == nil {
+        let end = TestWait.end
+        while panel == nil, Date() < end {
             try await Task.sleep(for: .milliseconds(10))
             panel = NSApp.windows.first { window in
                 window.isVisible && Self.texts(in: window.contentView).contains("Quit-test alert")

@@ -88,7 +88,7 @@ final class BatchWindowTests: XCTestCase {
                           presetStore: BatchPresetStore(fileURL: dir.appendingPathComponent("presets.plist")))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if condition() { return true }
@@ -800,7 +800,8 @@ final class BatchWindowTests: XCTestCase {
         var asked: [String] = []
         batch.deletePresetResponder = { asked.append($0); return false }
         batch.deletePreset(name)
-        try await Task.sleep(for: .milliseconds(100))
+        await TestWait.until { !asked.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))   // on purpose: the preset must stay
         XCTAssertEqual(asked, ["Delete the preset “\(name)”?"])
         XCTAssertEqual(batch.model.presetTitle, name)
         XCTAssertTrue(batch.model.presets.contains { $0.name == name })
@@ -930,7 +931,7 @@ final class BatchWindowTests: XCTestCase {
         let window = try XCTUnwrap(batch.window)
 
         XCTAssertFalse(batch.windowShouldClose(window), "running: ask first")
-        let hidden = await waitUntil(5) { batch.isHiddenWhileRunning }
+        let hidden = await waitUntil { batch.isHiddenWhileRunning }
         XCTAssertTrue(hidden)
         XCTAssertEqual(asked?.0, "Stop the batch?")
         XCTAssertEqual(asked?.1, "Completed changes are kept; no new photos are started.", "no frozen count")
@@ -958,10 +959,10 @@ final class BatchWindowTests: XCTestCase {
         model.run()
         XCTAssertFalse(batch.windowShouldClose(try XCTUnwrap(batch.window)))
         await Task.yield()
-        let stopping = await waitUntil(5) { model.isStopping || model.phase == .done }
+        let stopping = await waitUntil { model.isStopping || model.phase == .done }
         XCTAssertTrue(stopping)
         await model.waitForRun()
-        let closed = await waitUntil(5) { BatchWindowController.current == nil }
+        let closed = await waitUntil { BatchWindowController.current == nil }
         XCTAssertTrue(closed, "Stop closes the window once the batch has stopped")
         XCTAssertTrue(model.skippedRows.contains { $0.reason == "Canceled." } || model.result?.doneCount == 24)
     }

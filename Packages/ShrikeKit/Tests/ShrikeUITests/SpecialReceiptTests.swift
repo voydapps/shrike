@@ -102,7 +102,7 @@ final class SpecialReceiptTests: XCTestCase {
         return browser
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 6, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -463,7 +463,7 @@ final class SpecialReceiptTests: XCTestCase {
                 if inViewer { viewer.trash(DisplayedItem(group: ImageGroup(primary: dir.appendingPathComponent(name)), listIndex: 0, generation: 0)) }
                 else { browser.trash(browser.contentController.allItems.filter { $0.url.lastPathComponent == name }) }
             }
-            let gone = await waitUntil(2.5) { self.names(in: bin) == ["b.jpg", "c.jpg"] }
+            let gone = await waitUntil { self.names(in: bin) == ["b.jpg", "c.jpg"] }
             XCTAssertTrue(gone, "in the viewer \(inViewer)")
             XCTAssertFalse(names(in: dir).contains("a.jpg"), "the Undo still waits")
             await viewer.waitForPendingFileWork()

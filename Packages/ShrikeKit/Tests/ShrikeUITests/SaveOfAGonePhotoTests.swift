@@ -51,13 +51,13 @@ final class SaveOfAGonePhotoTests: XCTestCase {
         viewer.contentRootForTesting.enterEditMode(image: image, url: url, landOn: .rotate)
         viewer.contentRootForTesting.editModeController.appendSnapped90(quarters: 1)
         let recipe = try XCTUnwrap(viewer.contentRootForTesting.editModeController.recipe)
-        let deadline = Date().addingTimeInterval(6)
+        let deadline = TestWait.end
         while await recipe.operations.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         return (viewer, url)
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while !condition() {
             if Date() > deadline { return XCTFail("waited too long") }
             try await Task.sleep(for: .milliseconds(5))
@@ -152,7 +152,7 @@ final class SaveOfAGonePhotoTests: XCTestCase {
             case "rotate": other.dispatch(.rotateRight); other.flushPendingOrientation()
             default: break
             }
-            await fulfillment(of: [ended], timeout: 20)
+            await fulfillment(of: [ended], timeout: TestWait.limit)
             let saved = await save.value
             await other.waitForPendingFileWork()
             await other.waitForOrientationWrites()

@@ -292,7 +292,7 @@ final class PreferencesResetTests: XCTestCase {
 
     @MainActor
     private func waitForResetState(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition(), "existing cached consumer must follow the reset")
     }
@@ -366,7 +366,7 @@ final class PreferencesResetTests: XCTestCase {
         // Invoke the same production handler used by Advanced's confirmed Reset.
         AdvancedTab.resetAllPreferences(using: store)
         let expected = Set(["photo-0.png", "photo-1.png", "photo-2.png", "pair.JPG"])
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while (Set(content.visibleItems.map { $0.url.lastPathComponent }) != expected || !hider.isEnabled), Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -629,7 +629,7 @@ final class PreferencesResetTests: XCTestCase {
 
     @MainActor
     private func requireSidebarState(_ message: String, _ condition: () async -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !(await condition()), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let ready = await condition()
         _ = try XCTUnwrap(ready ? true : nil, message)

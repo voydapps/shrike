@@ -54,7 +54,7 @@ private final class Probe: Sendable {
     /// Writes a new file and waits until this watcher reports it. Everything
     /// that happened in the folder before is delivered by then, so a second
     /// watcher started afterwards cannot be handed the old events.
-    func flush(in dir: URL, timeout: TimeInterval = 15) async -> Bool {
+    func flush(in dir: URL, timeout: TimeInterval = TestWait.limit) async -> Bool {
         let name = "flush-\(UUID().uuidString).tmp"
         try? Data([1]).write(to: dir.appendingPathComponent(name))
         let deadline = Date().addingTimeInterval(timeout)
@@ -65,7 +65,7 @@ private final class Probe: Sendable {
         return false
     }
 
-    func waitForModified(_ name: String, timeout: TimeInterval = 8) async -> Bool {
+    func waitForModified(_ name: String, timeout: TimeInterval = TestWait.limit) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if modified.contains(name) { return true }
@@ -74,7 +74,7 @@ private final class Probe: Sendable {
         return modified.contains(name)
     }
 
-    func waitForRename(_ pair: String, timeout: TimeInterval = 8) async -> Bool {
+    func waitForRename(_ pair: String, timeout: TimeInterval = TestWait.limit) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if renamed.contains(pair) { return true }
@@ -114,7 +114,7 @@ final class ScopedWatcherIgnoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -167,7 +167,7 @@ final class ScopedWatcherIgnoreTests: XCTestCase {
         // came before it, so the ignored write would have shown up by now.
         let sentinel = dir.appendingPathComponent("sentinel.jpg")
         try Data([9]).write(to: sentinel, options: .atomic)
-        let bothHeard = await waitUntil(15) {
+        let bothHeard = await waitUntil {
             mineHeard.contains("sentinel.jpg") && partnerHeard.contains("sentinel.jpg")
         }
         XCTAssertTrue(bothHeard, "the scoped watchers still report other files")
@@ -202,7 +202,7 @@ final class ScopedWatcherIgnoreTests: XCTestCase {
         viewer.contentRootForTesting.enterEditMode(image: SaveFlowTests.image(), url: url, landOn: .rotate)
         viewer.contentRootForTesting.editModeController.appendSnapped90(quarters: 1)
         let recipe = try XCTUnwrap(viewer.contentRootForTesting.editModeController.recipe)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while await recipe.operations.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         let saved = await viewer.saveEditedFile(asPanel: false)
         XCTAssertTrue(saved)
@@ -380,13 +380,13 @@ final class ScopedWatcherIgnoreTests: XCTestCase {
         let done = expectation(description: "tag landed")
         TagEditSession.enqueue([FinderTagEdit(url: a, change: .set(["Venice"]))], suppressing: scope,
                                onError: { _ in }, landed: { done.fulfill() })
-        await fulfillment(of: [done], timeout: 5)
+        await fulfillment(of: [done], timeout: TestWait.limit)
         let seen = await probe.waitForModified("t.jpg")
         XCTAssertTrue(seen, "another window sees the xattr change")
         // Sentinel: an unsuppressed write the own watcher must hear; after that
         // the suppressed xattr change would have been delivered too.
         try Data([9]).write(to: dir.appendingPathComponent("sentinel.jpg"), options: .atomic)
-        let ownSawSentinel = await waitUntil(15) { ownHeard.contains("sentinel.jpg") }
+        let ownSawSentinel = await waitUntil { ownHeard.contains("sentinel.jpg") }
         XCTAssertTrue(ownSawSentinel)
         XCTAssertFalse(ownHeard.contains("t.jpg"))
     }
@@ -400,7 +400,7 @@ final class ScopedWatcherIgnoreTests: XCTestCase {
             .rating, urls: [a], store: ShrikeServices.makeDefault().metadataStore, undoManager: nil,
             compute: { Culling.ratingValues(3, urls: [a], previous: $0) },
             onChange: { _ in wrote.fulfill() }, suppressing: scoped)
-        await fulfillment(of: [wrote], timeout: 5)
+        await fulfillment(of: [wrote], timeout: TestWait.limit)
         XCTAssertEqual(scoped.paths, [a])
     }
 }

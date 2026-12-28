@@ -80,7 +80,7 @@ final class UnsavedEditTerminationTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async {
-        let end = Date().addingTimeInterval(3)
+        let end = TestWait.end
         while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
     }
 

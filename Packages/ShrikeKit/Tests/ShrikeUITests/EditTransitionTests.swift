@@ -36,7 +36,7 @@ final class EditTransitionTests: XCTestCase {
         params.exposure = exposure
         panel.onParamsCommitted?(params)
     }
-    private func until(timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line,
+    private func until(timeout: TimeInterval = TestWait.limit, file: StaticString = #filePath, line: UInt = #line,
                        _ condition: () -> Bool) async throws {
         let end = Date().addingTimeInterval(timeout)
         while !condition(), Date() < end { try await Task.sleep(for: .milliseconds(5)) }
@@ -226,7 +226,7 @@ final class EditTransitionTests: XCTestCase {
             var answer: (@MainActor (EditToolTransitionModal.Choice) -> Void)?
             EditToolTransitionModal.presenterForTesting = { _, completion in answer = completion }
             c.selectTool(.color)
-            let end = Date().addingTimeInterval(3)
+            let end = TestWait.end
             while answer == nil, Date() < end { try await Task.sleep(for: .milliseconds(5)) }
             let presentedWhileRenderHeld = answer != nil
             XCTAssertTrue(presentedWhileRenderHeld, "A renderer is not the decision barrier")
@@ -975,7 +975,7 @@ final class EditTransitionTests: XCTestCase {
             }
             weak let closedWindow = viewer
             viewer?.close(); viewer = nil
-            let deadline = Date().addingTimeInterval(3)
+            let deadline = TestWait.end
             while (!finished || closedWindow != nil), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertTrue(finished, "The original request completes even before its old renderer returns")
             if let closedWindow { LifetimeDiagnostics.dump(name, alive: [("ViewerWindow", closedWindow)]) }
@@ -1106,7 +1106,7 @@ final class EditTransitionTests: XCTestCase {
     }
 
     private func waitForGate(_ gate: ExportGate) async throws {
-        let entered = await gate.waitUntilEntered(timeout: .seconds(3))
+        let entered = await gate.waitUntilEntered(timeout: TestWait.duration)
         XCTAssertTrue(entered, "the exporter reached its checkpoint")
     }
 
@@ -1127,7 +1127,7 @@ final class EditTransitionTests: XCTestCase {
         await exportGate.open()
         // Ends when the export's commit lands. 10 s: one 3 s wait in the closed-while-saving
         // test ran out on the CI VM and which one is unknown (this helper is shared).
-        try await until(timeout: 10) { (try? Data(contentsOf: urls[0])) != original }
+        try await until { (try? Data(contentsOf: urls[0])) != original }
         return (save, navigationGate, original)
     }
 
@@ -1420,7 +1420,7 @@ final class EditTransitionTests: XCTestCase {
             viewer.saveOwnershipWait = .milliseconds(50)
             // 3 s when it does not settle: the outside write below must land before the limit
             // runs out (from Shrike's write), or the session is ended over a file it wrote.
-            viewer.saveCloseOutLimit = settles ? .seconds(20) : .seconds(3)
+            viewer.saveCloseOutLimit = settles ? TestWait.duration : .seconds(3)
             let (save, navigationGate, original) = try await saveDuringNavigation(viewer, urls, rotate: true)
             let name = urls[0].lastPathComponent
             try await until { viewer.contentRootForTesting.toastHost.content == ToastContent(SaveCopy.saved(name)) }
@@ -1649,7 +1649,7 @@ final class EditTransitionTests: XCTestCase {
             let saved = ToastContent(SaveCopy.saved(urls[0].lastPathComponent))
             // Shown after the export returns plus the 50 ms ownership wait set above.
             // 10 s: see saveDuringNavigation (which 3 s wait ran out on CI is unknown).
-            try await until(timeout: 10) { viewer.contentRootForTesting.toastHost.content == saved }
+            try await until { viewer.contentRootForTesting.toastHost.content == saved }
             viewer.contentRootForTesting.toastHost.dismiss(animated: false)
             viewer.close(); held.noteClose(viewer)
             let finished = await save?.value
@@ -1670,7 +1670,7 @@ final class EditTransitionTests: XCTestCase {
         // and never locally (~400 runs). The report below is still built and printed in full,
         // as expected failures (they do not fail the run); everywhere else they fail it.
         // Every other assertion in this test, including the backup check, stays strict.
-        let end = Date().addingTimeInterval(10)
+        let end = TestWait.end
         while weakViewer != nil, Date() < end { try await Task.sleep(for: .milliseconds(5)) }
         if weakViewer != nil {
             // The state, the reference tree and whether it goes away later: see ClosedViewerReport.

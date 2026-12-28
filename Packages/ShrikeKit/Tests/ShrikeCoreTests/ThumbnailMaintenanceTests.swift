@@ -15,7 +15,7 @@ private actor ThumbnailTestGate {
 
 final class ThumbnailMaintenanceTests: XCTestCase {
     private func until(_ condition: @escaping () async -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !(await condition()), Date() < deadline { try await Task.sleep(for: .milliseconds(2)) }
         let satisfied = await condition(); XCTAssertTrue(satisfied)
     }

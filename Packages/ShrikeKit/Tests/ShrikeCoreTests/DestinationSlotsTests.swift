@@ -116,7 +116,7 @@ final class DestinationSlotsTests: XCTestCase {
         let a = try folder("A")
         let posted = expectation(forNotification: DestinationSlots.didChangeNotification, object: nil)
         slots.set(1, folder: a)
-        wait(for: [posted], timeout: 1)
+        wait(for: [posted], timeout: TestWait.limit)
     }
 
     func testKeysAreResetByPrefs() {

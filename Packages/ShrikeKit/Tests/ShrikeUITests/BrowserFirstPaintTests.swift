@@ -63,7 +63,7 @@ final class BrowserFirstPaintTests: XCTestCase {
         }
         browser.onHydratedForTesting = { hydrated = true }
 
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !hydrated, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(hydrated)
         XCTAssertEqual(paintedRatings, [0, 0, 0], "first paint shows the listing before saved values")

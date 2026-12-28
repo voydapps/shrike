@@ -60,7 +60,7 @@ final class QuitTransferStartTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -71,7 +71,7 @@ final class QuitTransferStartTests: XCTestCase {
 
     private func expect(_ message: String = "", file: StaticString = #filePath, line: UInt = #line,
                         _ condition: () -> Bool) async {
-        let ok = await waitUntil(3, condition)
+        let ok = await waitUntil(TestWait.limit, condition)
         XCTAssertTrue(ok, message, file: file, line: line)
     }
 

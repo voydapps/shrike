@@ -137,7 +137,7 @@ final class ThumbnailSourceMemoryTests: XCTestCase {
                                            priority: .visible, policy: .bounded)
         let gif = FileImageSource(url: try picture("big.gif", .gif, side: 2200))
         async let big = cache.thumbnail(for: gif, maxPixelSize: 64, priority: .visible)
-        await fulfillment(of: [asked], timeout: 10)
+        await fulfillment(of: [asked], timeout: TestWait.limit)
         for _ in 0..<100 {
             XCTAssertTrue(lookAheadFits(resources))
             await Task.yield()

@@ -30,7 +30,7 @@ final class FilmstripReload028Tests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func waitFor(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitFor(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -90,7 +90,7 @@ final class FilmstripReload028Tests: XCTestCase {
         viewer.contentRootForTesting.enterEditMode(image: SaveFlowTests.image(), url: a, landOn: .rotate)
         viewer.contentRootForTesting.editModeController.appendSnapped90(quarters: 1)
         let recipe = try XCTUnwrap(viewer.contentRootForTesting.editModeController.recipe)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while await recipe.operations.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
 
         let saved = await viewer.saveEditedFile(asPanel: false)
@@ -104,7 +104,8 @@ final class FilmstripReload028Tests: XCTestCase {
     func testARotateAsksForExactlyOneThumbnail() async throws {
         let (viewer, strip, services, a, _) = try await stripViewer()
         defer { viewer.close() }
-        try await Task.sleep(for: .milliseconds(200))   // let the first loads settle
+        try await Task.sleep(for: .milliseconds(200))   // let the first loads begin
+        await TestWait.until { await services.thumbnailCache.jobCountForTesting() == 0 }
         let before = await lookups(services)
         viewer.dispatch(.rotateRight)
         await viewer.waitForOrientationWrites()

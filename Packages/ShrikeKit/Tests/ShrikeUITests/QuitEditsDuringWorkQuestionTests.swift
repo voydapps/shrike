@@ -18,7 +18,7 @@ final class QuitEditsDuringWorkQuestionTests: XCTestCase {
 
     private func quit(_ c: WindowCoordinator, _ log: Log) async {
         _ = c.terminateRequest(endSheets: {}) { log.replies.append($0) }
-        for _ in 0..<200 where log.replies.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { !log.replies.isEmpty }
     }
 
     func testEditsStartedWhileTheWorkQuestionIsUpAreAskedBeforeTheWorkStops() async {

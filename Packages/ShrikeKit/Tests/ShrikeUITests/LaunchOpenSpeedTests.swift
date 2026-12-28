@@ -120,7 +120,7 @@ final class LaunchOpenSpeedTests: XCTestCase {
 
     /// Async tests run inside a main-actor job: a nested run loop does not
     /// run other main-actor tasks, so these waits sleep instead.
-    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
@@ -149,6 +149,7 @@ final class LaunchOpenSpeedTests: XCTestCase {
                 && view.sourceID == FileImageSource(url: urls[1]).id
         }
         await pause(0.3)
+        await TestWait.until { await viewer.navigationForTesting.decodeQueue.maxDisplayLongEdge == viewer.textureLongEdgeForTesting }
         let queueEdge = await viewer.navigationForTesting.decodeQueue.maxDisplayLongEdge
         XCTAssertEqual(queueEdge, viewer.textureLongEdgeForTesting)
         let before = try XCTUnwrap(view.displayTextureLongEdge)
@@ -258,9 +259,9 @@ final class LaunchOpenSpeedTests: XCTestCase {
         defer { viewer.close() }
         let initMs = ms(start)
         var painted = false
-        for _ in 0..<20 where !painted {
+        await TestWait.until(every: .milliseconds(5)) {
             painted = await viewer.paintReadyFirstPhoto()
-            if !painted { try await Task.sleep(for: .milliseconds(5)) }
+            return painted
         }
         let readyMs = ms(start)
         print("[ready photo] init \(fmt(initMs)) ms, ready photo on the canvas at \(fmt(readyMs)) ms")

@@ -40,10 +40,8 @@ final class CullingTests: XCTestCase {
 
     /// Waits until `condition` holds (writes are async).
     private func wait(_ condition: @escaping @MainActor () async -> Bool) async {
-        for _ in 0..<200 {
-            if await condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await TestWait.until { await condition() }
+        if await condition() { return }
         XCTFail("condition never held")
     }
 

@@ -47,7 +47,7 @@ final class SwappedStarsTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -172,7 +172,7 @@ final class SwappedStarsTests: XCTestCase {
                 let compare = CompareWindow.open(CompareRequest(list: [url, other].map { ImageGroup(primary: $0) }, shown: [0, 1], truncated: false),
                                                  services: services, origin: nil, frame: NSRect(x: 0, y: 0, width: 1000, height: 650))
                 compare.fileOps = ops
-                let deadline = Date().addingTimeInterval(8)
+                let deadline = TestWait.end
                 while compare.panes[0].loadedURL == nil, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
                 compare.alertResponderForTesting = swap
                 compare.trashFocused()

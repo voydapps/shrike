@@ -199,7 +199,7 @@ final class SidebarWorkspaceTests: XCTestCase {
         XCTAssertEqual(tree.dataSource.roots.first?.section, .workspace)
         let rootNode = try XCTUnwrap(tree.dataSource.workspaceRoot)
         let outline = tree.outlineViewForTesting
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while Date() < deadline, !(outline.isItemExpanded(rootNode) && rootNode.childrenLoaded) {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -416,7 +416,7 @@ final class SidebarWorkspaceTests: XCTestCase {
 
     private func waitFolder(_ browser: BrowserWindowController, _ folder: URL) async throws {
         let want = folder.standardizedFileURL.path
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while Date() < deadline, browser.currentFolder?.standardizedFileURL.path != want {
             try await Task.sleep(for: .milliseconds(20))
         }

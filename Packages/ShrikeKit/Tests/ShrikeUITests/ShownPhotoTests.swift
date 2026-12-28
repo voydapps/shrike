@@ -86,7 +86,7 @@ final class ShownPhotoTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -159,7 +159,7 @@ final class ShownPhotoTests: XCTestCase {
                 decode.open()
                 await end(viewer)
                 var changed: [String] = []
-                let deadline = Date().addingTimeInterval(5)
+                let deadline = TestWait.end
                 repeat { changed = await touched(before) } while changed.isEmpty && Date() < deadline
                 XCTAssertEqual(changed, [seen], "\(label): the photo one saw, and no other")
                 // Delete and Move go on to the next photo, the others to the one that was asked for.
@@ -228,7 +228,7 @@ final class ShownPhotoTests: XCTestCase {
         list(try photo("n.png"), at: 1, in: viewer)
         view.cancelActiveSwipe()
         swipeOn(view)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = TestWait.end
         while view.swipeNeighbourForTesting == nil, Date() < deadline { await Task.yield() }
         XCTAssertEqual(view.swipeNeighbourForTesting?.texture.width, widths["n.png"])
         view.cancelActiveSwipe()

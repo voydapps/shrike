@@ -47,7 +47,7 @@ final class FullScreenChromeTests: XCTestCase {
     /// Waits for the 120 ms rest itself to elapse (its work item ran), not
     /// for a fixed time: on a busy machine the main queue can run it late.
     private func waitForZoneRest(_ content: ViewerContentView) async throws {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while content.zoneRestPendingForTesting(.filmstrip) || content.zoneRestPendingForTesting(.toolbar) {
             if Date() > deadline { XCTFail("the zone rest never elapsed"); return }
             try await Task.sleep(for: .milliseconds(10))

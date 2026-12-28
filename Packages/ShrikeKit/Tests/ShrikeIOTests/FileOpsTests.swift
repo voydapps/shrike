@@ -467,7 +467,7 @@ final class FileOpsTests: XCTestCase {
             // (this closure runs in the transfer's task). The stream passes
             // the consumer's cancel on when the consumer next asks for an
             // element, which a busy machine can run after this returns.
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = TestWait.end
             while !Task.isCancelled, Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
             return .keepBoth
         })

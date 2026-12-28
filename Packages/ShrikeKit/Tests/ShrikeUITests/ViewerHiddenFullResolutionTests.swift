@@ -38,7 +38,7 @@ final class ViewerHiddenFullResolutionTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
         return condition()
     }

@@ -47,7 +47,7 @@ final class RenameToAListedNameTests: XCTestCase {
     }
 
     private func wait(_ what: String, _ condition: () async -> Bool) async {
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = TestWait.end
         while await !condition() {
             if Date() > deadline { return XCTFail("waited too long: \(what)") }
             try? await Task.sleep(for: .milliseconds(5))

@@ -72,7 +72,7 @@ final class CompareRefillPictureTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1500))   // on purpose: until the first frames are on the screen
         for at in [0, 2, 4, 6, 8, 10, 2, 6] {
             if at > 0 { _ = open(at) }
-            let end = Date().addingTimeInterval(3)
+            let end = TestWait.end
             var seen: [Int] = []
             repeat {
                 try await Task.sleep(for: .milliseconds(500))   // on purpose: what is there then stays there

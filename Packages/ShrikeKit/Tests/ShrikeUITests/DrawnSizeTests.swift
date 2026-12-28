@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 @testable import ShrikeIO
 
 private func waitForSignal(_ semaphore: DispatchSemaphore) -> Bool {
-    semaphore.wait(timeout: .now() + 3) == .success
+    semaphore.wait(timeout: .now() + TestWait.limit) == .success
 }
 
 @MainActor
@@ -50,7 +50,7 @@ final class DrawnSizeTests: XCTestCase {
         var services = ShrikeServices.makeDefault()
         services.backupStore = store
         let viewer = ViewerWindow(groups: [ImageGroup(primary: url)], startIndex: 0, services: services)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = TestWait.end
         while viewer.imageViewForTesting.sourceID == nil || viewer.displayedItem == nil, Date() < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -60,7 +60,7 @@ final class DrawnSizeTests: XCTestCase {
     }
 
     private func settle(_ viewer: ViewerWindow, containing text: String) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while Date() < deadline {
             if viewer.subtitle.contains(text) { return true }
             try? await Task.sleep(for: .milliseconds(10))
@@ -84,7 +84,7 @@ final class DrawnSizeTests: XCTestCase {
         await viewer.waitForOrientationWrites()
         let kept = await settle(viewer, containing: "8 × 16")
         XCTAssertTrue(kept, viewer.subtitle)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while viewer.imageViewForTesting.sourcePixelSize != CGSize(width: 8, height: 16), Date() < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -136,7 +136,7 @@ final class DrawnSizeTests: XCTestCase {
         // write completes. The read is explicitly gated so the assertion
         // checks the size during refresh, not after metadata happens to land.
         viewer.didChangeFileOnDisk(url, fit: false)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while viewer.redrawCount == redrawsBeforeWatcher, Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -198,7 +198,7 @@ final class DrawnSizeTests: XCTestCase {
             XCTAssertEqual(viewer.redrawCount, redrawsAtClose, "a closed viewer must not draw")
             XCTAssertNil(viewer.imageViewForTesting.image, "a closed viewer must not show a photo again")
         }
-        let freed = await Self.settle(timeout: 10) { weakViewer == nil }
+        let freed = await Self.settle(timeout: TestWait.limit) { weakViewer == nil }
         // Report-only on the GitHub runner (see ClosedViewerReport), strict on the Mac.
         if !freed { ClosedViewerReport.raise(["the closed window was not freed within 10 s"]) }
         XCTAssertFalse(passedDecode, "a closed viewer must not decode and draw")

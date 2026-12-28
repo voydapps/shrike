@@ -55,7 +55,7 @@ final class EditFitAreaTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 8, _ cond: () -> Bool) async throws {
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !cond() {
             if Date() > deadline { XCTFail("timed out: \(label)"); return }

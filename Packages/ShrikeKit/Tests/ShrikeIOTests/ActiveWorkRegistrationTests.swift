@@ -48,7 +48,7 @@ final class ActiveWorkRegistrationTests: XCTestCase {
         XCTAssertTrue(ActiveWork.shared.snapshot().contains(.transfer), "open before the first element")
         for try await _ in stream {}
         // The task ends its token right after the last element.
-        for _ in 0..<200 where !ActiveWork.shared.snapshot().isIdle { await Task.yield() }
+        await TestWait.until { ActiveWork.shared.snapshot().isIdle }
         XCTAssertTrue(ActiveWork.shared.snapshot().isIdle)
     }
 

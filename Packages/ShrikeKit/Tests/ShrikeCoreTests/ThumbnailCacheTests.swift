@@ -154,7 +154,7 @@ final class ThumbnailCacheTests: XCTestCase {
 
         // The slots fill up to the cap and the other requests wait.
         var saturated = false
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = TestWait.end
         while !saturated, Date() < deadline {
             let active = await cache.activeDecodeSlotsForTesting()
             XCTAssertLessThanOrEqual(active, cap, "active decode slots (\(active)) must never exceed cap (\(cap))")
@@ -183,9 +183,7 @@ final class ThumbnailCacheTests: XCTestCase {
 
         // After everything drains, slots should be empty.
         // Wait a generous moment for tail decodes to settle.
-        for _ in 0..<200 where await cache.activeDecodeSlotsForTesting() > 0 {
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
+        await TestWait.until(every: .milliseconds(5)) { await cache.activeDecodeSlotsForTesting() == 0 }
         let finalActive = await cache.activeDecodeSlotsForTesting()
         let finalWaiters = await cache.decodeWaiterCountForTesting()
         XCTAssertEqual(finalActive, 0, "all decode slots must release after the burst")
@@ -219,16 +217,17 @@ final class ThumbnailCacheTests: XCTestCase {
         return (cache, GatedSource(id: "blocker"))
     }
 
-    /// Polls up to 5 s; a condition that never comes true fails the test
+    /// A condition that never comes true fails the test
     /// at once, instead of letting the next assertion fail with a
     /// misleading number (CI 0.2.22: "0 vs 1").
     private func waitUntil(_ cond: @Sendable () async -> Bool,
                            file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<2500 {
+        let end = TestWait.end
+        while Date() < end {
             if await cond() { return }
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTFail("condition not reached within 5 s", file: file, line: line)
+        XCTFail("condition not reached", file: file, line: line)
     }
 
     // MARK: - A caller that arrives while a doomed decode runs

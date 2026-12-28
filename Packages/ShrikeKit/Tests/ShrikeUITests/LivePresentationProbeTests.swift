@@ -75,7 +75,7 @@ final class LivePresentationProbeTests: XCTestCase {
     }
 
     private func waitUntil(_ ready: () -> Bool, message: String) async throws {
-        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        let deadline = ProcessInfo.processInfo.systemUptime + TestWait.limit
         while !ready(), ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -114,7 +114,7 @@ final class LivePresentationProbeTests: XCTestCase {
         await queue.setNavigation(list: [source], currentIndex: 0)
         let request = Task { try await queue.jumpToEntry(index: 0) }
         do {
-            let deadline = ProcessInfo.processInfo.systemUptime + 4
+            let deadline = ProcessInfo.processInfo.systemUptime + TestWait.limit
             while !(await gate.entered), ProcessInfo.processInfo.systemUptime < deadline {
                 try await Task.sleep(for: .milliseconds(5))
             }

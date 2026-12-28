@@ -51,7 +51,7 @@ final class StandInRulesTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await cond() { return true }

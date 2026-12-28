@@ -35,7 +35,7 @@ final class RatingBesideWorkTests: XCTestCase {
         return url
     }
 
-    /// The first write into `url` starts `body` and goes on when it is done, or after 3 seconds (a store that
+    /// The first write into `url` starts `body` and goes on when it is done, or after the limit (a store that
     /// is blocked by the write never lets it finish). True: it was done in time.
     private func during(_ url: URL, _ body: @escaping @Sendable () async throws -> Void, while work: () async throws -> Void) async throws -> Bool {
         let first = OSAllocatedUnfairLock(initialState: true), inTime = OSAllocatedUnfairLock(initialState: false)
@@ -43,7 +43,7 @@ final class RatingBesideWorkTests: XCTestCase {
             guard at == url, first.withLock({ let was = $0; $0 = false; return was }) else { return }
             let done = DispatchSemaphore(value: 0)
             Task.detached { do { try await body() } catch { XCTFail("\(error)") }; done.signal() }
-            let isDone = done.wait(timeout: .now() + 3) == .success
+            let isDone = done.wait(timeout: .now() + TestWait.limit) == .success
             inTime.withLock { $0 = isDone }
         } }
         try await work()
@@ -118,14 +118,14 @@ final class RatingBesideWorkTests: XCTestCase {
         }
         defer { FileNow.onStat = nil }
         let many = Task.detached { _ = await store.records(for: urls) }
-        await fulfillment(of: [began], timeout: 10)
+        await fulfillment(of: [began], timeout: TestWait.limit)
         let rated = expectation(description: "rated")
         let rating = Task.detached {
             try await store.setRating(5, for: other)
             try await store.setRating(4, for: urls[0])
             rated.fulfill()
         }
-        await fulfillment(of: [rated], timeout: 5)
+        await fulfillment(of: [rated], timeout: TestWait.limit)
         for _ in 0..<4 { slowDisk.signal() }
         await many.value
         try await rating.value

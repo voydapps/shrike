@@ -65,7 +65,7 @@ final class InspectorCalmTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return condition()
     }

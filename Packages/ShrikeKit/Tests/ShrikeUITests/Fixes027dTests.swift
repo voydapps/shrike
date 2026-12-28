@@ -64,7 +64,7 @@ final class Fixes027dTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -195,7 +195,7 @@ final class Fixes027dTests: XCTestCase {
         XCTAssertEqual(specs, 1, "the first Return commits the field")
         XCTAssertEqual(panel._heightField.stringValue, "2000")
         XCTAssertEqual(counter.count, 0, "and is not Done")
-        for _ in 0..<2500 where field.currentEditor() != nil { try await Task.sleep(nanoseconds: 2_000_000) }
+        await TestWait.until(every: .milliseconds(2)) { field.currentEditor() == nil }
         XCTAssertNil(field.currentEditor(), "the field gave up focus")
         window.sendEvent(keyDown("\r", code: 36, in: window))
         XCTAssertEqual(counter.count, 1, "the next Return is Done")

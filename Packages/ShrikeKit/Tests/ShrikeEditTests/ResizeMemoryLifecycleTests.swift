@@ -10,7 +10,7 @@ import ShrikeIO
 
 final class ResizeMemoryLifecycleTests: XCTestCase {
     private func until(_ condition: @Sendable () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !(await condition()), Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(2))
         }
@@ -74,7 +74,7 @@ final class ResizeMemoryLifecycleTests: XCTestCase {
                 let output = context.createCGImage(CIImage(cgImage: input), from: CGRect(x: 0, y: 0, width: 128, height: 64),
                                                    format: .RGBA8, colorSpace: input.colorSpace ?? CGColorSpaceCreateDeviceRGB())
                 entered.withLock { $0.append(ObjectIdentifier(context)) }
-                _ = gate.wait(timeout: .now() + 5)
+                _ = gate.wait(timeout: .now() + TestWait.limit)
                 return output
             }
         }
@@ -114,7 +114,7 @@ final class ResizeMemoryLifecycleTests: XCTestCase {
             return context
         }, clearContext: { context in
             let ordinal = clearing.withLock { $0 += 1; return $0 }
-            if ordinal == 1 { _ = release.wait(timeout: .now() + 5) }
+            if ordinal == 1 { _ = release.wait(timeout: .now() + TestWait.limit) }
             context.clearCaches()
         }, relieveAllocator: {})
         let scope = store.beginBatch(), input = image()

@@ -25,7 +25,7 @@ final class EditNativeFieldFlowTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
     private func until(_ message: String, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition(), message)
     }

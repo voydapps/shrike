@@ -56,7 +56,7 @@ final class ViewerInfoFromListingTests: XCTestCase {
     /// The blank / listing values come after `staleLimit`.
     private func assertDimensions(_ panel: InspectorPanel, _ expected: String, _ message: String,
                                   file: StaticString = #filePath, line: UInt = #line) async {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while value(panel, "Dimensions") != expected, Date() < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }

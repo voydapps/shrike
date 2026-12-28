@@ -50,7 +50,7 @@ final class BrowserCullingSelectionTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -62,7 +62,9 @@ final class BrowserCullingSelectionTests: XCTestCase {
     private func browser(_ names: [String]) async throws -> BrowserWindowController {
         for name in names { try writeJPEG(name) }
         let browser = BrowserWindowController(services: ShrikeServices.makeDefault(), initialFolder: dir)
-        let listed = await waitUntil { browser.contentController.visibleItems.count == names.count }
+        var hydrated = false
+        browser.onHydratedForTesting = { hydrated = true }
+        let listed = await waitUntil { hydrated && browser.contentController.visibleItems.count == names.count }
         XCTAssertTrue(listed)
         // The first-paint read of saved values lands before the keys.
         try await Task.sleep(for: .milliseconds(150))

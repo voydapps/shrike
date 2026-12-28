@@ -34,10 +34,8 @@ final class BrowserRequestTests: XCTestCase {
                     pixelWidth: nil, pixelHeight: nil, rating: rating)
     }
     private func until(_ predicate: () async -> Bool) async throws {
-        for _ in 0..<200 {
-            if await predicate() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await TestWait.until { await predicate() }
+        if await predicate() { return }
         XCTFail("Controlled folder request did not settle")
     }
 

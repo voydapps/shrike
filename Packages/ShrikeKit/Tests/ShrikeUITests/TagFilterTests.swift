@@ -136,7 +136,7 @@ final class TagFilterTests: XCTestCase {
         defer { browser.close() }
         var hydrated = false
         browser.onHydratedForTesting = { hydrated = true }
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = TestWait.end
         while !hydrated, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(hydrated)
         browser.showFilterPopover(nil)

@@ -66,7 +66,7 @@ final class WidthPhotos {
         return viewer
     }
 
-    static func wait(_ timeout: TimeInterval = 15, _ condition: @MainActor () async -> Bool) async -> Bool {
+    static func wait(_ timeout: TimeInterval = TestWait.limit, _ condition: @MainActor () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await condition() { return true }
@@ -271,7 +271,7 @@ final class ShownPhotoReviewTests: XCTestCase {
         endSwipe(view)
         insert(try photos.photo("0.png", width: 320), at: 0, viewer)
         var places: Set<Int> = []
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = TestWait.end
         repeat { places.insert(viewer.intent.currentIndex); await Task.yield() } while !viewer.navCoalescer.isIdle && Date() < deadline
         XCTAssertEqual(places, [2])
         XCTAssertEqual([photos.named(viewer), photos.drawn(viewer)], ["c.png", "c.png"])

@@ -66,7 +66,7 @@ final class BrowserSelectionSteadinessTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -83,7 +83,7 @@ final class BrowserSelectionSteadinessTests: XCTestCase {
         let ok = await waitUntil { hydrated && browser.contentController.allItems.count == count }
         XCTAssertTrue(ok, "the folder lists and hydrates")
         // A loaded test run must not hit the slow-read path by accident.
-        browser.headerWait = .seconds(5)
+        browser.headerWait = TestWait.duration
         browser.window?.contentView?.layoutSubtreeIfNeeded()
         return browser
     }

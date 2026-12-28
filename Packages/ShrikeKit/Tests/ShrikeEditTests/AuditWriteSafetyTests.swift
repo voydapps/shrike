@@ -156,7 +156,7 @@ final class AuditWriteSafetyTests: XCTestCase {
             for try await progress in runner.run(plan, stop: stop) { if let result = progress.result { final = result } }
             return try XCTUnwrap(final)
         }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while !(await gate.entered), Date() < deadline { try await Task.sleep(for: .milliseconds(2)) }
         stop.stop(); XCTAssertFalse(stop.isSettled)
         await gate.release()

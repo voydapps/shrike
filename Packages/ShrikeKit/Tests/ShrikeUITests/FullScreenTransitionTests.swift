@@ -57,7 +57,7 @@ final class FullScreenTransitionTests: XCTestCase {
     /// Wait (on the main actor) until the view shows the full image of
     /// `id`, or fail after `timeout`.
     private func waitForFullImage(
-        of id: String, in view: MetalImageView, timeout: TimeInterval = 5
+        of id: String, in view: MetalImageView, timeout: TimeInterval = TestWait.limit
     ) async {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

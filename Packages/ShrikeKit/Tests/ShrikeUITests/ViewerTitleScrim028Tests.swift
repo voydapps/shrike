@@ -89,7 +89,7 @@ final class ViewerTitleScrim028Tests: XCTestCase {
         XCTAssertEqual(toolbar.isVisible, toolbarShown)
         XCTAssertFalse(toolbar.autosavesConfiguration)
         let view = window.imageViewForTesting
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while Date() < deadline, !(view.image != nil && !view.isCurrentImagePlaceholder && view.sourcePixelSize != nil) {
             try await Task.sleep(nanoseconds: 20_000_000)
         }

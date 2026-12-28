@@ -83,14 +83,18 @@ final class BatchAccessibilityTests: XCTestCase {
         model.form.convertOn = false
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
-        try await Task.sleep(for: .milliseconds(50))
-        view.layoutSubtreeIfNeeded()
+        try await TestWait.until {
+            view.layoutSubtreeIfNeeded()
+            return try box("Convert").state == .off && !box("Keep metadata").isEnabled
+        }
         XCTAssertEqual(try box("Convert").state, .off)
         XCTAssertFalse(try box("Keep metadata").isEnabled)
         XCTAssertTrue(try box("Convert").isEnabled)
         model.form.convertOn = true
-        try await Task.sleep(for: .milliseconds(50))
-        view.layoutSubtreeIfNeeded()
+        try await TestWait.until {
+            view.layoutSubtreeIfNeeded()
+            return try box("Convert").state == .on && box("Keep metadata").isEnabled
+        }
         XCTAssertEqual(try box("Convert").state, .on)
         XCTAssertTrue(try box("Keep metadata").isEnabled)
     }

@@ -68,7 +68,7 @@ final class BrowserAccessibilityLazy028Tests: XCTestCase {
     }
 
     private func drainThumbnailWork() async {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         repeat {
             await Task.yield()
             if await services.thumbnailCache.jobCountForTesting() == 0 { break }
@@ -202,7 +202,7 @@ final class BrowserAccessibilityLazy028Tests: XCTestCase {
         // release checks measure AX ownership rather than animation lifetime.
         browser?.window?.animationBehavior = .none
         browser?.close(); browser = nil
-        let deadline = Date().addingTimeInterval(12)
+        let deadline = TestWait.end
         while (closedBrowser != nil || closedContent != nil || closedTable != nil), Date() < deadline {
             autoreleasepool { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
             try await Task.sleep(for: .milliseconds(20))

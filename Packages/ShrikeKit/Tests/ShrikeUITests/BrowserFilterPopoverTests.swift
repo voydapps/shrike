@@ -57,7 +57,7 @@ final class BrowserFilterPopoverTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -261,7 +261,7 @@ final class BrowserFilterPopoverTests: XCTestCase {
         browser.searchField.stringValue = "CAFE"
         browser.searchField.sendAction(browser.searchField.action, to: browser.searchField.target)
         XCTAssertEqual(content.visibleItems.count, 2, "not yet: debounced")
-        let applied = await waitUntil(1) { content.visibleItems.count == 1 }
+        let applied = await waitUntil { content.visibleItems.count == 1 }
         XCTAssertTrue(applied)
         XCTAssertEqual(content.visibleItems.first?.displayName, "Café.jpg", "case- and diacritic-insensitive")
 

@@ -70,7 +70,7 @@ final class ViewerToolbarAccessibilityTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -122,7 +122,7 @@ final class ViewerToolbarAccessibilityTests: XCTestCase {
     private func waitForInspectorSlide(_ window: ViewerWindow, _ bar: ViewerWindowToolbar) async {
         var last: CGFloat = -1
         var stableSince = Date()
-        _ = await waitUntil(8) {
+        _ = await waitUntil {
             refresh(window, bar)
             let width = window.imageViewForTesting.frame.width
             if width != last { last = width; stableSince = Date() }

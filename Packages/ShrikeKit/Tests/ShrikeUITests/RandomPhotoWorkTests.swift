@@ -290,7 +290,7 @@ final class RandomPhotoWorkTests: XCTestCase {
                     viewerMine = []; viewerRefusedOnce = []
                 }
                 let shown = viewer!
-                for _ in 0..<400 where !(shown.navCoalescer.isIdle && shown.displayedItem != nil && shown.imageViewForTesting.showsPhotoNotStandIn) { try await Task.sleep(for: .milliseconds(5)) }
+                await TestWait.until(every: .milliseconds(5)) { shown.navCoalescer.isIdle && shown.displayedItem != nil && shown.imageViewForTesting.showsPhotoNotStandIn }
                 guard let image = shown.imageViewForTesting.image, shown.displayedItem != nil, shown.imageViewForTesting.showsPhotoNotStandIn else { what = "viewer shows nothing"; break }
                 allowed = [max(image.width, image.height) - 100]
                 viewerMine.formUnion(allowed)

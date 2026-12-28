@@ -163,7 +163,7 @@ final class FilmstripHoverTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         let done = expectation(description: "main queue")
         DispatchQueue.main.async { done.fulfill() }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: TestWait.limit)
         XCTAssertNil(strip.hoveredGlobalIndexForTesting)
     }
 
@@ -178,7 +178,7 @@ final class FilmstripHoverTests: XCTestCase {
         strip.scrollForTesting(by: 120)
         let done = expectation(description: "main queue")
         DispatchQueue.main.async { done.fulfill() }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: TestWait.limit)
         let after = try XCTUnwrap(strip.hoveredGlobalIndexForTesting)
         XCTAssertNotEqual(before, after, "the pointer is over another cell now")
         XCTAssertEqual((0..<4).filter { look($0).ringOpacity > 0 }, [after])

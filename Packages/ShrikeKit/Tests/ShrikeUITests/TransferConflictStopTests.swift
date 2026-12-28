@@ -33,7 +33,7 @@ final class TransferConflictStopTests: XCTestCase {
         let stop = TransferStop()
         var results: [ConflictAnswer] = []
         let task = Task { @MainActor in results.append(await transfer.askConflict(self.conflict(), stop: stop)) }
-        for _ in 0..<100 where answer == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { answer != nil }
         XCTAssertNotNil(answer, "the question is up")
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(results.isEmpty, "waits for an answer while not stopped")

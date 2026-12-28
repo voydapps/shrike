@@ -80,7 +80,7 @@ final class ViewerEdgeCaseTests: XCTestCase {
         return coordinator
     }
 
-    private func reached(within seconds: TimeInterval = 8, _ condition: () -> Bool) async -> Bool {
+    private func reached(within seconds: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > deadline { return false }
@@ -188,7 +188,8 @@ final class ViewerEdgeCaseTests: XCTestCase {
         for (n, url) in [a, privateSpelling, dotted].enumerated() {
             coordinator.open([url], services: services, noteRecent: false)
             XCTAssertEqual(coordinator.pendingOpens, 0, "no scan started (\(n))")
-            try await Task.sleep(nanoseconds: 150_000_000)
+            try await Task.sleep(nanoseconds: 150_000_000)   // on purpose: a second window would show up here
+            await TestWait.until { coordinator.broughtForwardCountForTesting > n }
             XCTAssertEqual(coordinator.viewers.count, 1, "no second window (\(n))")
             XCTAssertEqual(coordinator.broughtForwardCountForTesting, n + 1)
             XCTAssertTrue(first.isVisible)

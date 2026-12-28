@@ -33,7 +33,7 @@ final class ComparePressureReliefTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
     private func until(_ condition: () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !(await condition()), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return await condition()
     }

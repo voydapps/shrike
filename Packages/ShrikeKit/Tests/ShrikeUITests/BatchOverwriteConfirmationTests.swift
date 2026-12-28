@@ -63,7 +63,8 @@ final class BatchOverwriteConfirmationTests: XCTestCase {
         var asked = 0
         model.confirmChangeOriginals = { title, _ in asked = title == "Change the original photo “p.jpg”?" ? 1 : 0; return false }
         model.requestRun()
-        try await Task.sleep(for: .milliseconds(200))
+        await TestWait.until { asked == 1 }
+        try await Task.sleep(for: .milliseconds(200))   // on purpose: a run that must not begin
         XCTAssertEqual(asked, 1)
         XCTAssertEqual(model.phase, .form)
         XCTAssertEqual(try Data(contentsOf: photo), original)
@@ -73,7 +74,7 @@ final class BatchOverwriteConfirmationTests: XCTestCase {
         let model = await makeModel()
         model.confirmChangeOriginals = { _, _ in true }
         model.requestRun()
-        try await Task.sleep(for: .milliseconds(100))
+        await TestWait.until { model.phase != .form }
         await model.waitForRun()
         XCTAssertEqual(model.result?.doneCount, 1)
         XCTAssertNotEqual(try Data(contentsOf: photo), original)
@@ -108,7 +109,8 @@ final class BatchOverwriteConfirmationTests: XCTestCase {
             return true
         }
         model.requestRun()
-        try await Task.sleep(for: .milliseconds(50))
+        await TestWait.until { model.phase != .form }
+        try await Task.sleep(for: .milliseconds(50))   // on purpose: a second run would begin here
         await model.waitForRun()
         XCTAssertEqual(planAtConfirm, .later, "the work question is required")
         XCTAssertTrue(batchSeen)
@@ -123,7 +125,8 @@ final class BatchOverwriteConfirmationTests: XCTestCase {
         defer { batch.close() }
         batch.changeOriginalsResponder = { _, _ in true }
         model.requestRun()
-        try await Task.sleep(for: .milliseconds(50))
+        await TestWait.until { model.phase != .form }
+        try await Task.sleep(for: .milliseconds(50))   // on purpose: a second run would begin here
         await model.waitForRun()
         XCTAssertEqual(model.result?.doneCount, 1)
         XCTAssertEqual(model.result?.items.count, 1)

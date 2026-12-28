@@ -88,7 +88,7 @@ final class ReplaceRaceTests: XCTestCase {
         let second = ops(s, copy: { copying.fulfill(); go.wait(); try FileManager.default.copyItem(at: $0, to: $1) })
         let dest = self.dest!
         async let r2 = drain(second.move([ImageGroup(primary: b)], to: dest, conflicts: .always(.replace)))
-        await fulfillment(of: [copying], timeout: 20)
+        await fulfillment(of: [copying], timeout: TestWait.limit)
         let first = try await drain(ops(s).move([ImageGroup(primary: a)], to: dest, conflicts: .always(.replace)))
         go.signal()
         let last = try await r2
@@ -128,7 +128,7 @@ final class ReplaceRaceTests: XCTestCase {
         let second = stepOps(s) { at, _ in if at == .removeOld, isHeld.withLock({ $0 }) { tooEarly.fulfill() } }
         let dest = self.dest!
         async let r1 = drain(first.move([ImageGroup(primary: a)], to: dest, conflicts: .always(.replace)))
-        await fulfillment(of: [placing], timeout: 20)
+        await fulfillment(of: [placing], timeout: TestWait.limit)
         async let r2 = drain(second.move([ImageGroup(primary: b)], to: dest, conflicts: .always(.replace)))
         // Bounded on purpose: this is about something that does NOT happen.
         await fulfillment(of: [tooEarly], timeout: 0.5)
@@ -163,7 +163,7 @@ final class ReplaceRaceTests: XCTestCase {
             for await a in answers { return a }
             return .skip
         }))
-        await fulfillment(of: [asked], timeout: 20)
+        await fulfillment(of: [asked], timeout: TestWait.limit)
         let other = try await drain(ops(s).move([ImageGroup(primary: b)], to: dest, conflicts: .always(.replace)))
         XCTAssertTrue(other.failures.isEmpty, "finished while the question is open")
         answer.yield(.replace)

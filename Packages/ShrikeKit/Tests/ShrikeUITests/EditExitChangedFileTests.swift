@@ -60,7 +60,7 @@ final class EditExitChangedFileTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() > deadline { XCTFail("timed out: \(label)"); return }

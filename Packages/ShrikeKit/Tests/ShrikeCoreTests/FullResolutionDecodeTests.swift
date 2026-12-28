@@ -101,7 +101,7 @@ final class FullResolutionDecodeTests: XCTestCase {
         XCTAssertTrue(entry?.prepared is LifetimeTexture)
         XCTAssertEqual(releases.withLock { $0 }, 0, "the caller still owns the full-size texture")
         entry = nil
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while releases.withLock({ $0 }) == 0, Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -187,10 +187,10 @@ final class FullResolutionDecodeTests: XCTestCase {
         }
         // The bound is only here to turn "the waiter blocked on the work" into a
         // failure instead of a hang (release comes after); it is generous on purpose.
-        XCTAssertLessThan(Date().timeIntervalSince(t0), 10, "the waiter must not wait for the work")
+        XCTAssertLessThan(Date().timeIntervalSince(t0), TestWait.limit, "the waiter must not wait for the work")
         release.signal()
         // The work ends later; its result goes nowhere (no double resume).
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while sawCancel.value == nil && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(sawCancel.value, true)
     }

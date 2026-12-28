@@ -150,7 +150,7 @@ final class FolderTreeAsyncTests: XCTestCase {
                 let wait = DispatchSemaphore(value: 0); waits[index] = wait
                 return wait
             }
-            if let wait, wait.wait(timeout: .now() + 5) != .success {
+            if let wait, wait.wait(timeout: .now() + TestWait.limit) != .success {
                 lock.withLock { expired += 1 }
             }
             return FolderTreeDataSource.listSubfolders(of: folder, showHidden: hidden)
@@ -166,7 +166,7 @@ final class FolderTreeAsyncTests: XCTestCase {
     }
 
     private func waitForPolicy(_ ready: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !ready(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         guard ready() else {
             XCTFail("Owned policy/expansion request did not reach its controlled boundary")

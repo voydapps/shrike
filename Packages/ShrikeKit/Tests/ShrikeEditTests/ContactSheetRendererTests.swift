@@ -242,9 +242,7 @@ final class ContactSheetRendererTests: XCTestCase {
         }
         _ = await consumer.result
         // The producer notices at its next step; give it a moment.
-        for _ in 0..<50 where !leftoverTemps().isEmpty {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        await TestWait.until(every: .milliseconds(20)) { leftoverTemps().isEmpty }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(leftoverTemps(), [])
     }

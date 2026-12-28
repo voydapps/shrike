@@ -43,7 +43,7 @@ final class NavTaskCoalescerTests: XCTestCase {
         let first = coalescer.run {
             firstStarted.fulfill()
             // Long-enough sleep that we can reliably cancel it.
-            for _ in 0..<100 {
+            for _ in 0..<3000 {
                 try? await Task.sleep(nanoseconds: 10_000_000)  // 10 ms
                 if Task.isCancelled {
                     firstObservedCancel.value = true
@@ -52,7 +52,7 @@ final class NavTaskCoalescerTests: XCTestCase {
             }
             firstCompleted.value = true
         }
-        await fulfillment(of: [firstStarted], timeout: 1.0)
+        await fulfillment(of: [firstStarted], timeout: TestWait.limit)
 
         // Replace mid-flight.
         let second = coalescer.run {
@@ -122,7 +122,7 @@ final class NavTaskCoalescerTests: XCTestCase {
             await withCheckedContinuation { release = $0; started = true }
         }
         // Bounded: a break fails the test instead of hanging the run.
-        let limit = ContinuousClock.now + .seconds(5)
+        let limit = ContinuousClock.now + TestWait.duration
         while !started, ContinuousClock.now < limit { await Task.yield() }
         XCTAssertTrue(started, "the task started")
         let timedOut = await coalescer.waitUntilIdle(timeout: .milliseconds(20))

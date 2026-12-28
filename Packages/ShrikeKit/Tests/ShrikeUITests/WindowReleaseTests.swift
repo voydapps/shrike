@@ -104,7 +104,7 @@ final class WindowReleaseTests: XCTestCase {
         guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() > deadline { return false }
@@ -156,7 +156,7 @@ final class WindowReleaseTests: XCTestCase {
     /// is drained by the run-loop callout it ran in. The lifetime tests
     /// run through `runWithoutXCTestEventPump`, so no XCTest waiter pool
     /// (which lives for the whole test method) can hold a closed window.
-    private func settle(_ timeout: TimeInterval = 12, alive: () -> [String]) async -> [String] {
+    private func settle(_ timeout: TimeInterval = TestWait.limit, alive: () -> [String]) async -> [String] {
         let deadline = Date().addingTimeInterval(timeout)
         while !alive().isEmpty, Date() < deadline {
             autoreleasepool { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
@@ -390,7 +390,7 @@ final class WindowReleaseTests: XCTestCase {
             await viewer.waitForEditLoad()
             XCTAssertTrue(viewer.contentRootForTesting.isEditModeActive)
             viewer.dispatch(.exitEditMode)
-            let left = await waitUntil(5) { !viewer.contentRootForTesting.isEditModeActive }
+            let left = await waitUntil { !viewer.contentRootForTesting.isEditModeActive }
             XCTAssertTrue(left, "edit mode was left")
             r = await refs(viewer)
             viewer.performClose(nil)
@@ -417,7 +417,7 @@ final class WindowReleaseTests: XCTestCase {
             let badge = content.livePhotoBadgeForTesting
             XCTAssertFalse(badge.isHidden, "the LIVE badge is shown")
             badge.requestPlay(withSound: false, fromHover: false)
-            let playing = await waitUntil(5) { content.livePhotoPlayback?.player != nil }
+            let playing = await waitUntil { content.livePhotoPlayback?.player != nil }
             XCTAssertTrue(playing, "a player was made")
             r = await refs(viewer)
             viewer.performClose(nil)

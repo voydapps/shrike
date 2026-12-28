@@ -17,7 +17,7 @@ final class EditAfterRotateTests: XCTestCase {
         dir = TestScratch.directory
             .appendingPathComponent("shrike-edit-after-rotate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        ViewerWindow.orientationWriteDelay = .seconds(30)
+        ViewerWindow.orientationWriteDelay = .seconds(120)
     }
 
     override func tearDown() async throws {
@@ -38,7 +38,7 @@ final class EditAfterRotateTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ label: String, timeout: TimeInterval = 8, _ condition: () -> Bool) async throws {
+    private func waitUntil(_ label: String, timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() > deadline { XCTFail("timed out: \(label)"); return }

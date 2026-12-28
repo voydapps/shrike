@@ -108,7 +108,8 @@ final class CropAndPhotoAccessibilityTests: XCTestCase {
         let before = content.photoAccessibility.valuePosts
         for _ in 0..<5 { content.schedulePhotoAccessibilityValue() }
         XCTAssertEqual(content.photoAccessibility.valuePosts, before, "nothing at once")
-        try await Task.sleep(nanoseconds: 450_000_000)
+        try await Task.sleep(nanoseconds: 450_000_000)   // on purpose: a second post would show up here
+        await TestWait.until { content.photoAccessibility.valuePosts > before }
         XCTAssertEqual(content.photoAccessibility.valuePosts, before + 1, "one post for five changes")
     }
 

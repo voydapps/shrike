@@ -45,7 +45,7 @@ final class SmallHandleTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -168,7 +168,7 @@ final class SmallHandleTests: XCTestCase {
         let start = Date()
         let quits = await coordinator.prepareToQuit()
         XCTAssertTrue(quits)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        perfAssertLessThan(Date().timeIntervalSince(start), 5)
         await browser.waitForContactSheet()
         XCTAssertEqual(try halfFiles(), [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: pdf.path))

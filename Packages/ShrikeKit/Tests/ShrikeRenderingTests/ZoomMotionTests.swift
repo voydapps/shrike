@@ -83,7 +83,7 @@ final class ZoomMotionTests: XCTestCase {
     func testZoomStepEndsOnItsOwnTimer() async {
         view.stepZoom(in: true)
         XCTAssertNotNil(view.zoomPresentationForTesting)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while view.zoomPresentationForTesting != nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }

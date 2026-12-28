@@ -117,9 +117,7 @@ final class DecodeQueueTests: XCTestCase {
         await q.setNavigation(list: sources, currentIndex: 0)
         // Drain prefetch: wait until the neighbour is cached, not a fixed time.
         let primed = Set(sources.prefix(2).map(\.id))
-        for _ in 0..<1000 where !primed.isSubset(of: await q.cachedIDs()) {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await TestWait.until { primed.isSubset(of: await q.cachedIDs()) }
 
         let (img1, i1) = try await q.advance()
         XCTAssertEqual(i1, 1)
@@ -143,7 +141,7 @@ final class DecodeQueueTests: XCTestCase {
         await q.setNavigation(list: sources, currentIndex: 5)
 
         func waitFor(_ cond: @Sendable () async -> Bool) async {
-            for _ in 0..<300 where !(await cond()) { try? await Task.sleep(nanoseconds: 10_000_000) }
+            await TestWait.until { await cond() }
         }
         let ids = sources.map(\.id)
         let full = Set(ids[3...7])
@@ -172,13 +170,13 @@ final class DecodeQueueTests: XCTestCase {
         // Own budgets: both windows count far neighbours (see `isolatedForTesting`).
         let q = DecodeQueue(idleTrimDelay: nil, resources: .isolatedForTesting())
         await q.setNavigation(list: sources, currentIndex: 3)
-        for _ in 0..<1000 where await q.cachedIDs().count < 5 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await TestWait.until { await q.cachedIDs().count >= 5 }
         // A control queue over the same list with a short trim delay. Once it
         // has trimmed, the queue under test has had the same chance to trim
         // (it started earlier) and must still hold the whole window.
         let control = DecodeQueue(idleTrimDelay: .milliseconds(50), resources: .isolatedForTesting())
         await control.setNavigation(list: sources, currentIndex: 3)
-        for _ in 0..<1000 where await control.cachedIDs().count != 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await TestWait.until { await control.cachedIDs().count == 3 }
         let trimmed = await control.cachedIDs().count
         XCTAssertEqual(trimmed, 3, "the control queue must have trimmed to the current photo and its neighbours")
         let n = await q.cachedIDs().count
@@ -494,7 +492,7 @@ final class DecodeQueueTests: XCTestCase {
         // has it (bounded by a generous timeout so a slow CI doesn't
         // false-fail). The probe does no file I/O for mock sources,
         // so it should land within a few scheduler hops.
-        let deadline = Date().addingTimeInterval(2.0)
+        let deadline = TestWait.end
         while await !q.dimensionCacheContains(id: src.id),
               Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000) // 10 ms

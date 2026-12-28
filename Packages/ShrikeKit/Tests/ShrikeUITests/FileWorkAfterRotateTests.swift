@@ -100,7 +100,7 @@ final class FileWorkAfterRotateTests: XCTestCase {
         return browser
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -113,7 +113,7 @@ final class FileWorkAfterRotateTests: XCTestCase {
     private func ends(_ what: String, _ work: @escaping @MainActor () async -> Void) async {
         let done = expectation(description: what)
         Task { @MainActor in await work(); done.fulfill() }
-        await fulfillment(of: [done], timeout: 20)
+        await fulfillment(of: [done], timeout: TestWait.limit)
     }
 
     // MARK: Browser
@@ -471,7 +471,7 @@ final class FileWorkAfterRotateTests: XCTestCase {
         let other = OrientationWrites.rotate([url], owner: nil) { _ in order.append("other") }
         let again = OrientationWrites.rotate([lost], owner: nil) { _ in order.append("again") }
         await ends("line") { await first.value; await other.value; await again.value }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        perfAssertLessThan(Date().timeIntervalSince(start), 2)
         XCTAssertEqual(Set(order), ["lost", "other", "again"])
         XCTAssertLessThan(try XCTUnwrap(order.firstIndex(of: "lost")), try XCTUnwrap(order.firstIndex(of: "again")), "still in order, by the plain path")
         let before = asked.withLock { $0 }

@@ -108,7 +108,7 @@ final class GroupListScaleTests: XCTestCase {
         viewer.handleFolderChange(FolderChange(added: [added]), in: dir)
         var longestGap = 0.0
         var last = ContinuousClock.now
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = TestWait.end
         while viewer.groups.count < 2000, Date() < deadline {
             try? await Task.sleep(for: .milliseconds(5))
             let now = ContinuousClock.now
@@ -118,6 +118,6 @@ final class GroupListScaleTests: XCTestCase {
         }
         XCTAssertEqual(viewer.groups.count, 2000)
         XCTAssertEqual(viewer.groups[1000].primary.lastPathComponent, "IMG_01000.jpg")
-        XCTAssertLessThan(longestGap, 5.0, "main thread stalled \(longestGap) s")
+        perfAssertLessThan(longestGap, 5.0, "main thread stalled \(longestGap) s")
     }
 }

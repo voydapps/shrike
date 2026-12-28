@@ -63,7 +63,7 @@ final class FolderWatcherTests: XCTestCase {
     /// Polls until `predicate` is true or the timeout expires.
     @discardableResult
     private func waitUntil(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = TestWait.duration,
         _ predicate: @Sendable () async -> Bool
     ) async -> Bool {
         let clock = ContinuousClock()
@@ -80,7 +80,7 @@ final class FolderWatcherTests: XCTestCase {
     /// not be reported" check made afterwards needs no fixed wait.
     private func flushed(by name: String, _ collector: ChangeCollector) async throws {
         try touch(name)
-        let seen = await waitUntil(timeout: .seconds(30)) { await collector.added.contains(name) }
+        let seen = await waitUntil { await collector.added.contains(name) }
         XCTAssertTrue(seen, "the sentinel \(name) was never reported")
     }
 
@@ -96,11 +96,11 @@ final class FolderWatcherTests: XCTestCase {
         defer { task.cancel(); probe.stop() }
         let name = "settle-\(UUID().uuidString).tmp"
         try? touch(name)
-        let seen = await waitUntil(timeout: .seconds(30)) { await collector.added.contains(name) }
+        let seen = await waitUntil { await collector.added.contains(name) }
         XCTAssertTrue(seen, "the settle sentinel was never reported")
         try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
         // The removal is an event too: wait for it so it cannot land in the test.
-        _ = await waitUntil(timeout: .seconds(30)) { await collector.removed.contains(name) }
+        _ = await waitUntil { await collector.removed.contains(name) }
     }
 
     private func fastOptions() -> FolderWatcher.Options {
@@ -246,7 +246,7 @@ final class FolderWatcherTests: XCTestCase {
         }
         let writeTime = ContinuousClock.now - start
 
-        let sawAll = await waitUntil(timeout: .seconds(10)) { await Set(collector.added).count == 1_000 }
+        let sawAll = await waitUntil { await Set(collector.added).count == 1_000 }
         XCTAssertTrue(sawAll, "expected all 1,000 adds")
         // All adds have arrived, so the batches so far are the whole burst.
         let changes = await collector.changes
@@ -364,7 +364,7 @@ final class FolderWatcherTests: XCTestCase {
             releaseQueue.signal()
             watcher.stop()
         }
-        guard queueEntered.wait(timeout: .now() + 2) == .success else {
+        guard queueEntered.wait(timeout: .now() + TestWait.limit) == .success else {
             return XCTFail("watcher queue fixture did not enter its gate")
         }
         DispatchQueue.global().async {
@@ -372,13 +372,13 @@ final class FolderWatcherTests: XCTestCase {
             watcher.invokeTerminationForTesting()
             terminationReturned.signal()
         }
-        guard terminationStarted.wait(timeout: .now() + 2) == .success else {
+        guard terminationStarted.wait(timeout: .now() + TestWait.limit) == .success else {
             return XCTFail("termination invocation worker did not start")
         }
-        let returnedWhileQueueHeld = terminationReturned.wait(timeout: .now() + 1)
+        let returnedWhileQueueHeld = terminationReturned.wait(timeout: .now() + TestWait.limit)
         releaseQueue.signal()
         let workerDrained = returnedWhileQueueHeld == .success
-            || terminationReturned.wait(timeout: .now() + 2) == .success
+            || terminationReturned.wait(timeout: .now() + TestWait.limit) == .success
         XCTAssertTrue(workerDrained, "termination worker must finish after the gate opens")
         XCTAssertEqual(returnedWhileQueueHeld, .success,
                        "termination callback must not synchronously wait for the watcher queue")

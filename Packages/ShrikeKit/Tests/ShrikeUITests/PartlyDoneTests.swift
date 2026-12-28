@@ -52,7 +52,7 @@ final class PartlyDoneTests: XCTestCase {
             try FileManager.default.moveItem(at: url, to: to)
             return to
         })
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while browser.contentController.visibleItems.count != 4, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
         return browser
     }
@@ -160,7 +160,7 @@ final class PartlyDoneTests: XCTestCase {
         var told: [String] = [], landed = false
         let edits = ["a.jpg", "b.jpg", "c.jpg"].map { FinderTagEdit(url: root.appendingPathComponent("nowhere/" + $0), change: .set([])) }
         TagEditSession.enqueue(edits, onError: { told.append($0) }, landed: { landed = true })
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while !landed, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(told, ["Couldn't change the tags of “a.jpg” and 2 more."])
     }

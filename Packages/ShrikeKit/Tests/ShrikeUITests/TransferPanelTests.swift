@@ -136,6 +136,7 @@ final class TransferPanelTests: XCTestCase {
         host.announce = { text, _ in announcements.append(text) }
         let initial = host.showProgress(progress())
         try await Task.sleep(for: .milliseconds(180))
+        await TestWait.until { host.alphaValue > 0.999 }
         XCTAssertNil(host.progressBarForTesting.fraction)
         XCTAssertEqual(host.content?.progress, 0)
         XCTAssertEqual(host.alphaValue, 1, accuracy: 0.001)
@@ -180,6 +181,7 @@ final class TransferPanelTests: XCTestCase {
             container.appearance = NSAppearance(named: appearance)
             host.show(progress())
             try await Task.sleep(for: .milliseconds(180))
+            await TestWait.until { host.alphaValue > 0.999 }
             layout()
             XCTAssertEqual(host.alphaValue, 1, accuracy: 0.001)
             let title = try XCTUnwrap(host.labelForTesting.textColor?.usingColorSpace(.sRGB))

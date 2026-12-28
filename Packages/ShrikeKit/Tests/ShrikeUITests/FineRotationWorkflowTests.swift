@@ -204,7 +204,7 @@ final class FineRotationWorkflowTests: XCTestCase {
         var departures = 0
         EditExitModal.responderForTesting = { _ in departures += 1; return .cancel }
         controller.attemptExit(reason: .navigation)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while (departures == 0 || controller.isTransitioning), Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -547,7 +547,7 @@ final class FineRotationWorkflowTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
         return condition()
     }

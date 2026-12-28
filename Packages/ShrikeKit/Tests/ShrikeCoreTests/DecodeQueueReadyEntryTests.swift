@@ -43,7 +43,7 @@ final class DecodeQueueReadyEntryTests: XCTestCase {
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while Date() < deadline {
             if condition() { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)

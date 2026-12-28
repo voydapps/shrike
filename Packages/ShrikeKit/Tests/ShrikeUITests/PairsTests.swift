@@ -58,7 +58,7 @@ final class PairsTests: XCTestCase {
         posted.assertForOverFulfill = false
         PairsPreference.set(showAsOneItem: true)
         PairsPreference.set(showAsOneItem: false)
-        await fulfillment(of: [posted], timeout: 1)
+        await fulfillment(of: [posted], timeout: TestWait.limit)
         let both = try await FolderScanner.imageGroups(in: dir, grouping: ImageGroupingPreference.options)
         XCTAssertEqual(both.count, 2)
         PairsPreference.set(showAsOneItem: true)
@@ -82,7 +82,7 @@ final class PairsTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(token) }
         DispatchQueue.global().async { PairsPreference.set(showAsOneItem: false) }
-        await fulfillment(of: [delivered], timeout: 2)
+        await fulfillment(of: [delivered], timeout: TestWait.limit)
         XCTAssertEqual(onMain.withLock { $0 }, true)
     }
 }

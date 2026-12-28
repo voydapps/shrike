@@ -216,7 +216,7 @@ final class WindowedViewerChromeTests: XCTestCase {
                              styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
         window.beginSheet(sheet, completionHandler: nil)
-        for _ in 0..<50 where !hider.isShown { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { hider.isShown }
         XCTAssertTrue(hider.isShown, "the sheet shows the titlebar")
         XCTAssertFalse(fakeContainer.isHidden)
         XCTAssertNotNil(window.attachedSheet)
@@ -225,7 +225,7 @@ final class WindowedViewerChromeTests: XCTestCase {
         hider.hideIfAllowed()
         XCTAssertTrue(hider.isShown, "held while the sheet is open")
         window.endSheet(sheet)
-        for _ in 0..<50 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { window.attachedSheet == nil }
         XCTAssertFalse(hider.currentHolds().contains(.sheet))
 
         // The pointer rests on the titlebar strip: held, though the last

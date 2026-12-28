@@ -63,7 +63,7 @@ final class CompareWindowTests: XCTestCase {
         })
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
@@ -831,7 +831,7 @@ final class CompareWindowTests: XCTestCase {
 extension CompareWindow {
     /// Trash, stars and flag need a photo that is on the screen, or the words that it can't be opened.
     func waitUntilSeen() async {
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = TestWait.end
         while !panes.allSatisfy({ $0.loadedURL != nil || $0.view.isShowingError }) {
             if Date() > deadline { return XCTFail("no picture") }
             try? await Task.sleep(for: .milliseconds(10))

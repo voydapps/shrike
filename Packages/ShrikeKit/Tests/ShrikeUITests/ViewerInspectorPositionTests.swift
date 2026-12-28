@@ -61,7 +61,7 @@ final class ListSyncDuringNavigationTests: XCTestCase {
         let viewer = ViewerWindow(groups: groups, startIndex: 0, services: .makeDefault())
         defer { viewer.close() }
         viewer.markDisplayedForTesting(0)
-        for _ in 0..<200 where !viewer.navCoalescer.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+        await TestWait.until { viewer.navCoalescer.isIdle }
         XCTAssertEqual(viewer.displayedItem?.group.primary, groups[0].primary)
 
         // The user asked for p2: the intent cursor moved, the decode is slow (still in flight).
@@ -75,9 +75,7 @@ final class ListSyncDuringNavigationTests: XCTestCase {
         viewer.list.insert([RemovedGroup(index: 0, group: ImageGroup(primary: added))])
         viewer.syncListKeepingDisplayed()
 
-        for _ in 0..<300 where viewer.displayedItem?.group.primary != groups[2].primary {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await TestWait.until { viewer.displayedItem?.group.primary == groups[2].primary }
         XCTAssertEqual(viewer.displayedItem?.group.primary, groups[2].primary,
                        "the requested photo is shown after the list changed")
         XCTAssertEqual(viewer.displayedItem?.listIndex, 3, "at its new place in the list")

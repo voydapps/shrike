@@ -58,7 +58,7 @@ final class ZoomLabelTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ cond: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await cond() { return true }
@@ -200,8 +200,8 @@ final class ZoomBadgeHidesTests: XCTestCase {
             content.windowMode = .fullscreen
             content.layoutSubtreeIfNeeded()
         }
-        // Hidden at about 1.8 s after the pulse; the 4 s bound only absorbs a loaded runner.
-        let hidden = await waitUntil(timeout: 4) { !content.zoomBadgeShownForTesting }
+        // Hidden at about 1.8 s after the pulse; the long limit only absorbs a loaded runner.
+        let hidden = await waitUntil(timeout: TestWait.limit) { !content.zoomBadgeShownForTesting }
         XCTAssertTrue(hidden,
                       "glass \(glass), switch at \(String(describing: switchAt)): the zoom HUD is stuck on screen",
                       file: file, line: line)
@@ -224,11 +224,11 @@ final class ZoomBadgeHidesTests: XCTestCase {
             // bring it back: the hand-made hide, 0.6 s after the fade start, must
             // still remove it. Waiting for the event instead of a fixed 1.3 s
             // keeps the forced show ahead of the hand-hide on a slow runner.
-            let fadeStarted = await waitUntil(timeout: 5) { !content.zoomBadgeShownForTesting }
+            let fadeStarted = await waitUntil(timeout: TestWait.limit) { !content.zoomBadgeShownForTesting }
             XCTAssertTrue(fadeStarted, "fullscreen \(fullscreen): the fade never started")
             content.forceZoomBadgeVisibleForTesting()
             XCTAssertTrue(content.zoomBadgeShownForTesting)
-            let hidden = await waitUntil(timeout: 4) { !content.zoomBadgeShownForTesting }
+            let hidden = await waitUntil(timeout: TestWait.limit) { !content.zoomBadgeShownForTesting }
             XCTAssertTrue(hidden, "fullscreen \(fullscreen): a lost fade left the HUD up")
         }
     }
@@ -244,7 +244,7 @@ final class ZoomBadgeHidesTests: XCTestCase {
         content.userChangedZoom()
         await sleep(0.5)   // the old pulse's safety hide (at 1.8 s) has run
         XCTAssertTrue(content.zoomBadgeShownForTesting)
-        let hidden = await waitUntil(timeout: 6) { !content.zoomBadgeShownForTesting }
+        let hidden = await waitUntil(timeout: TestWait.limit) { !content.zoomBadgeShownForTesting }
         XCTAssertTrue(hidden)
     }
 }

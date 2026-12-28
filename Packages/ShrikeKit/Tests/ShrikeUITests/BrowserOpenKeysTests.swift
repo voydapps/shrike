@@ -45,7 +45,7 @@ final class BrowserOpenKeysTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 8, _ cond: () -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }
@@ -70,7 +70,9 @@ final class BrowserOpenKeysTests: XCTestCase {
     private func open(_ mode: BrowserViewMode) async throws -> BrowserWindowController {
         Prefs.browserViewMode = mode.rawValue
         let browser = BrowserWindowController(services: ShrikeServices.makeDefault(), initialFolder: dir)
-        let listed = await waitUntil { browser.contentController.visibleItems.count == 6 }
+        var hydrated = false
+        browser.onHydratedForTesting = { hydrated = true }
+        let listed = await waitUntil { hydrated && browser.contentController.visibleItems.count == 6 }
         XCTAssertTrue(listed)
         XCTAssertEqual(browser.contentController.mode, mode)
         try await Task.sleep(for: .milliseconds(150))

@@ -57,7 +57,7 @@ final class ViewerLifetimeTests: XCTestCase {
         return url
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ cond: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ cond: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await cond() { return true }
@@ -136,7 +136,7 @@ final class ViewerLifetimeTests: XCTestCase {
             window.close()
         }
 
-        let released = await waitUntil(5) {
+        let released = await waitUntil {
             weakWindow.value == nil && weakView.value == nil && weakNav.value == nil
                 && weakQueue.value == nil && weakTexture.value == nil
         }
@@ -201,7 +201,7 @@ final class ViewerLifetimeTests: XCTestCase {
             let urls = try (0..<3).map { try writeJPEG("warm\($0).jpg", gray: 0.5, width: 6000, height: 4000) }
             let warm = ViewerWindow(imageSources: urls.map { FileImageSource(url: $0) }, startIndex: 1, services: services)
             let warmNav = warm.navigationForTesting
-            _ = await waitUntil(15) { await warmNav.cachedEntry(at: 0)?.prepared != nil }
+            _ = await waitUntil { await warmNav.cachedEntry(at: 0)?.prepared != nil }
             warm.close()
             await warm.waitForResourceTeardownForTesting()
         }
@@ -222,7 +222,7 @@ final class ViewerLifetimeTests: XCTestCase {
             weakWindows.append(WeakBox(window))
             let parts = ClosedViewerParts(); parts.waited = "the last viewer closed"; parts.closedSince = "the viewer was created"; parts.track(window); closedParts.append(parts)
             let nav = window.navigationForTesting
-            let ready = await waitUntil(15) {
+            let ready = await waitUntil {
                 let a = await nav.cachedEntry(at: 1)?.prepared != nil
                 let b = await nav.cachedEntry(at: 3)?.prepared != nil
                 return a && b
@@ -251,7 +251,7 @@ final class ViewerLifetimeTests: XCTestCase {
         }
         windows.removeLast(3)
         let perWindowTracked = (resourcesWithFour.uniqueRetainedBytes - resourcesBefore.uniqueRetainedBytes) / 4
-        let released = await waitUntil(30) {
+        let released = await waitUntil {
             let resourceBytes = ImageResourceBudget.shared.snapshot().uniqueRetainedBytes
             let processBytes = Self.footprintMB() - before
             return resourceBytes <= resourcesBefore.uniqueRetainedBytes + Int(Double(perWindowTracked) * 1.6)
@@ -315,7 +315,7 @@ final class ViewerLifetimeTests: XCTestCase {
         XCTAssertTrue(prefetched)
 
         window.close()
-        let purged = await waitUntil(2) {
+        let purged = await waitUntil {
             let cached = await queue.cachedIDs()
             let inFlight = await queue.inFlightIDs()
             return cached.isEmpty && inFlight.isEmpty

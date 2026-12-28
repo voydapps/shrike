@@ -24,7 +24,7 @@ final class BackupCleanUpTests: XCTestCase {
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
     private func waitUntil(_ condition: () async -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(6)
+        let deadline = TestWait.end
         while Date() < deadline {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))

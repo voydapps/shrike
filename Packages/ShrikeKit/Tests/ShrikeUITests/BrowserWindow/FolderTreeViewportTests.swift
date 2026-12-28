@@ -29,7 +29,7 @@ final class FolderTreeViewportTests: XCTestCase {
     }
 
     private func wait(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         _ = try XCTUnwrap(condition() ? true : nil, "Owned sidebar callback reaches its controlled boundary")
     }
@@ -157,7 +157,7 @@ final class FolderTreeViewportTests: XCTestCase {
         func hold() {
             condition.lock(); defer { condition.unlock() }
             entered = true
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = TestWait.end
             while !open { if !condition.wait(until: deadline) { timedOut = true; break } }
         }
         func release() { condition.lock(); open = true; condition.broadcast(); condition.unlock() }

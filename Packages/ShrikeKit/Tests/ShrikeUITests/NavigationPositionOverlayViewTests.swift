@@ -1051,7 +1051,7 @@ final class NavigationPositionOverlayViewTests: XCTestCase {
 
         // The timeout is only a guard against a hang: the last re-seed
         // always runs; how late it runs is not what this test checks.
-        wait(for: [burstDone], timeout: 10)
+        wait(for: [burstDone], timeout: TestWait.limit)
 
         XCTAssertEqual(visibleWhenReseedRan[3], true,
             "bar must already be visible when the 150 ms re-seed of the burst runs")

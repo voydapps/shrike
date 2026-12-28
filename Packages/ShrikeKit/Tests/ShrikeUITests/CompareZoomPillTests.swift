@@ -133,7 +133,7 @@ final class CompareZoomPillTests: XCTestCase {
         await window.waitForPendingTrash()
         await window.waitUntilSeen()
         for (slot, pane) in window.panes.enumerated() {
-            let url = window.list[pane.index].primary, end = Date().addingTimeInterval(8)
+            let url = window.list[pane.index].primary, end = TestWait.end
             while pane.loadedURL != url, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(pane.loadedURL, url, "pane \(slot) shows the photo that it stands for")
         }
@@ -208,7 +208,7 @@ final class CompareZoomPillTests: XCTestCase {
         for (step, wide) in [("said", false), ("keys", true)] {
             _ = try photo("a.jpg", in: "one", wide: wide)
             if step == "said" { SwappedPhotos.announce([list[0].primary]) } else { window.becomeKey() }
-            let end = Date().addingTimeInterval(8)
+            let end = TestWait.end
             while isWide() != wide, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(isWide(), wide, step)
         }

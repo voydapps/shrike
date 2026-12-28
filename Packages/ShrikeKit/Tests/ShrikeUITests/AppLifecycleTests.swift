@@ -164,7 +164,7 @@ final class WelcomeWindowTests: XCTestCase {
         XCTAssertEqual(controller.shownRecents, [live, unplugged])
     }
 
-    private func waitFor(_ timeout: TimeInterval = 3, _ cond: @MainActor () -> Bool) async -> Bool {
+    private func waitFor(_ timeout: TimeInterval = TestWait.limit, _ cond: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if cond() { return true }

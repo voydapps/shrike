@@ -620,7 +620,7 @@ final class PanelPolishTests: XCTestCase {
                 }
             }
         }
-        wait(for: [exp], timeout: 1.0)
+        wait(for: [exp], timeout: TestWait.limit)
 
         let cached = strip.recentAspectsForTesting[42] ?? 0
         XCTAssertEqual(cached, 1800.0 / 1200.0, accuracy: 0.001)

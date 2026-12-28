@@ -55,7 +55,7 @@ final class KeptPhotosPresenterTests: XCTestCase {
                                    state: state, missingDisk: nil)])[0]
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 6, _ condition: () async -> Bool) async -> Bool {
+    private func waitUntil(_ timeout: TimeInterval = TestWait.limit, _ condition: () async -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if await condition() { return true }

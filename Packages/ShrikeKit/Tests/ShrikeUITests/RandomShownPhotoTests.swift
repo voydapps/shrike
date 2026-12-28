@@ -327,7 +327,7 @@ final class RandomShownPhotoTests: XCTestCase {
                 if viewer.title != name { faults.append("title \(viewer.title)") }
                 if viewer.intent.currentIndex != viewer.displayedItem?.listIndex { faults.append("cursor \(viewer.intent.currentIndex), shown \(viewer.displayedItem?.listIndex ?? -1)") }
                 // It can still fade out, when the full picture could not be read.
-                let isBadgeGone = await WidthPhotos.wait(3) { viewer.contentRootForTesting.emptyStateChromeHiddenForTesting.badge }
+                let isBadgeGone = await WidthPhotos.wait { viewer.contentRootForTesting.emptyStateChromeHiddenForTesting.badge }
                 if !isBadgeGone { faults.append("PREVIEW stays") }
                 if view.isSwipeActiveForTesting { faults.append("a swipe") }
                 if strip.dragItem(for: viewer.intent.currentIndex) == nil { faults.append("no drag from the strip") }

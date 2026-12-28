@@ -48,7 +48,7 @@ final class ReleasedCanvasTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = TestWait.end
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition(), "The real Metal submission/callback must settle", file: file, line: line)
     }

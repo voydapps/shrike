@@ -8,7 +8,7 @@ final class ImageResourceBudgetTests: XCTestCase {
         ImageResourceBudget(configuration: .init(normalBudget: bytes, maximumDiscretionaryWorkCount: 4))
     }
     private func waitForWaiters(_ count: Int, _ b: ImageResourceBudget) async throws {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while b.snapshot().pendingWaiterCount != count, Date() < deadline { try await Task.sleep(for: .milliseconds(2)) }
         XCTAssertEqual(b.snapshot().pendingWaiterCount, count)
     }
@@ -46,7 +46,7 @@ final class ImageResourceBudgetTests: XCTestCase {
         XCTAssertEqual(b.snapshot().aggregateChargedBytes, 0)
     }
     private func waitForReservedBytes(_ bytes: Int, _ b: ImageResourceBudget) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while b.snapshot().reservedEstimatedBytes != bytes, Date() < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
@@ -202,7 +202,7 @@ final class ImageResourceBudgetTests: XCTestCase {
         XCTAssertEqual(b.snapshot().reservedEstimatedBytes, 80)
         release.signal()
         _ = try await lane.run { 0 }
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = TestWait.end
         while b.snapshot().reservedEstimatedBytes > 0, Date() < deadline { try await Task.sleep(for: .milliseconds(2)) }
         XCTAssertEqual(b.snapshot().reservedEstimatedBytes, 0)
     }

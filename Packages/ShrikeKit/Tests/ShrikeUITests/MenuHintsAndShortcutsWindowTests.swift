@@ -141,7 +141,7 @@ final class MenuHintsAndShortcutsWindowTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         if searchFieldFocused { browser.focusSearch() } else { window.makeFirstResponder(browser.contentController.view) }
         window.performClose(nil)
-        try await Task.sleep(for: .milliseconds(200))
+        await TestWait.until { !coordinator.browsers.contains { $0 === browser } && NSApp.keyWindow !== window }
         XCTAssertFalse(coordinator.browsers.contains { $0 === browser }, "the Browser closed and left the coordinator")
         XCTAssertFalse(NSApp.keyWindow === window, "the key window is another window or none")
     }

@@ -81,7 +81,7 @@ final class ActiveWorkRegistrationEditTests: XCTestCase {
         let stream = runner.run(plan)
         XCTAssertTrue(ActiveWork.shared.snapshot().contains(.batchRun), "open before the first element")
         for try await _ in stream {}
-        for _ in 0..<200 where !ActiveWork.shared.snapshot().isIdle { await Task.yield() }
+        await TestWait.until { ActiveWork.shared.snapshot().isIdle }
         XCTAssertTrue(seen.withLock { $0 })
         XCTAssertTrue(ActiveWork.shared.snapshot().isIdle)
     }

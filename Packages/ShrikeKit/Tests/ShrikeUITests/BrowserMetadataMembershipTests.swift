@@ -58,7 +58,7 @@ final class BrowserMetadataMembershipTests: XCTestCase {
         if let savedFollowSchedule { ViewerWindow.browserFollowSchedule = savedFollowSchedule }
         try? FileManager.default.removeItem(at: root)
     }
-    private func until(timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line,
+    private func until(timeout: TimeInterval = TestWait.limit, file: StaticString = #filePath, line: UInt = #line,
                        _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
