@@ -306,7 +306,7 @@ final class AuditRemediationTests: XCTestCase {
         let groups = try photos(1)
         let viewer = ViewerWindow(groups: groups, startIndex: 0, services: try services())
         defer { viewer.close() }
-        try await settle { viewer.displayedItem != nil }
+        try await settle { viewer.navCoalescer.isIdle && viewer.displayedItem != nil }     // a Save is refused while the viewer still reads
         let controller = viewer.contentRoot.editModeController
         viewer.contentRoot.enterEditMode(image: SaveFlowTests.image(), url: groups[0].primary, landOn: .rotate)
         let gate = PreviewGate()

@@ -47,8 +47,9 @@ final class FilmstripReload028Tests: XCTestCase {
         var services = ShrikeServices.makeDefault()
         services.backupStore = BackupStore(root: root.appendingPathComponent("Backups", isDirectory: true))
         let viewer = ViewerWindow(groups: [ImageGroup(primary: a), ImageGroup(primary: b)], startIndex: 0, services: services)
-        viewer.markDisplayedForTesting(0)
-        viewer.imageViewForTesting.image = SaveFlowTests.image()
+        // The viewer has read its photo: a Save is refused while it still reads.
+        let hasRead = await waitFor { viewer.navCoalescer.isIdle && viewer.displayedItem?.group.primary == a && viewer.imageViewForTesting.image != nil }
+        XCTAssertTrue(hasRead)
         let strip = viewer.contentRootForTesting.filmstripForTesting
         viewer.contentRootForTesting.updateFilmstripNeighbors(
             [(idx: 0, source: FileImageSource(url: a)), (idx: 1, source: FileImageSource(url: b))],

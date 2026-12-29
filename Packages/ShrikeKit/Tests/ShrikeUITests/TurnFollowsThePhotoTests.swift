@@ -84,11 +84,12 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         return services
     }
 
-    private func viewer(_ urls: URL...) -> ViewerWindow {
+    /// A viewer that has read and drawn its first photo. One that still reads shows what has the name by then,
+    /// or that nothing is there.
+    private func viewer(_ urls: URL...) async -> ViewerWindow {
         let viewer = ViewerWindow(groups: urls.map { ImageGroup(primary: $0) }, startIndex: 0, services: services())
         viewer.fileOps = ops()
-        viewer.markDisplayedForTesting(0)
-        viewer.imageViewForTesting.image = SaveFlowTests.image()
+        await wait { viewer.navCoalescer.isIdle && viewer.displayedItem?.group.primary == urls[0] && viewer.imageViewForTesting.image != nil }
         lastViewer = viewer
         return viewer
     }
@@ -119,7 +120,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             defer { browser.close() }
             browser.transfer(.move, [ImageGroup(primary: a)], to: target)
             await browser.waitForPendingFileWork()
-            let viewer = viewer(moved)
+            let viewer = await viewer(moved)
             defer { viewer.close() }
             try photo("a.jpg")   // another photo
             browser.window?.undoManager?.undo()
@@ -139,7 +140,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             defer { browser.close() }
             browser.transfer(.move, [ImageGroup(primary: a)], to: target)
             await browser.waitForPendingFileWork()
-            let viewer = viewer(there)
+            let viewer = await viewer(there)
             defer { viewer.close() }
             browser.window?.undoManager?.undo()
             if !during { await browser.waitForPendingFileWork() }
@@ -156,7 +157,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         try photo("b.jpg")
         let browser = try await browser(2)
         defer { browser.close() }
-        let viewer = viewer(a)
+        let viewer = await viewer(a)
         defer { viewer.close() }
         browser.trash(browser.contentController.visibleItems)
         await browser.waitForPendingTrash()
@@ -178,7 +179,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         browser.transfer(.move, [ImageGroup(primary: a)], to: target)
         await browser.waitForPendingFileWork()
         try photo("a.jpg")
-        let viewer = viewer(a)
+        let viewer = await viewer(a)
         defer { viewer.close() }
         try FileManager.default.removeItem(at: a)
         let toast = await press(viewer)
@@ -189,7 +190,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     /// At the new place is another file now.
     func testAnotherPhotoAtTheNewPlaceIsLeftAlone() async throws {
         let a = try photo("a.jpg"), moved = target.appendingPathComponent("a.jpg")
-        let viewer = viewer(a)
+        let viewer = await viewer(a)
         defer { viewer.close() }
         let browser = try await browser(1)
         defer { browser.close() }
@@ -297,7 +298,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         let browser = try await browser(1)
         defer { browser.close() }
         browser.stopWatching()
-        let viewer = viewer(a)
+        let viewer = await viewer(a)
         defer { viewer.close() }
         viewer.transfers.slots = DestinationSlots(defaults: makeTestDefaults())
         viewer.transfer(.move, ImageGroup(primary: a), to: target)
@@ -319,7 +320,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
 
     /// With nothing at the name there is no doubt: the photo is followed.
     func testTheBrowserFollowsAPhotoThatLeft() async throws {
-        let a = try photo("a.jpg"), browser = try await browser(1), viewer = viewer(a)
+        let a = try photo("a.jpg"), browser = try await browser(1), viewer = await viewer(a)
         defer { browser.close(); viewer.close() }
         browser.stopWatching()
         viewer.transfers.slots = DestinationSlots(defaults: makeTestDefaults())
@@ -348,7 +349,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         for verb in [FileVerb.move, .copy] {
             for undo in [false, true] {
                 let new = try photo("a.jpg"), old = try photo("a.jpg", in: target)
-                let window = viewer(old)
+                let window = await viewer(old)
                 defer { window.close() }
                 let browser = try await browser(1)
                 defer { browser.close() }
@@ -365,7 +366,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
                 XCTAssertEqual(toast, undo ? nil : "Couldn't rotate “a.jpg”. It was moved or changed meanwhile.", "\(verb) undo \(undo)")
                 // A window that read the new photo turns it.
                 if !undo {
-                    let fresh = viewer(old)
+                    let fresh = await viewer(old)
                     defer { fresh.close() }
                     _ = await press(fresh)
                     XCTAssertEqual(turns(target), "a.jpg:6", "\(verb)")
@@ -384,7 +385,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         for (verb, delay) in [(FileVerb.move, nil), (.copy, nil), (.move, Duration.milliseconds(50)), (.copy, .milliseconds(50))] {
             OrientationWrites.noteDelayForTesting = delay
             for name in ["a.jpg", "b.jpg", "c.jpg"] { try photo(name); try photo(name, in: target) }
-            let window = viewer(target.appendingPathComponent("a.jpg"))
+            let window = await viewer(target.appendingPathComponent("a.jpg"))
             defer { window.close() }
             let browser = try await browser(3)
             defer { browser.close() }
@@ -409,7 +410,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         for (showsNew, delay) in [(false, nil), (true, nil), (false, Duration.milliseconds(50)), (true, .milliseconds(50))] {
             OrientationWrites.noteDelayForTesting = delay
             for name in ["a.jpg", "b.jpg", "c.jpg"] { try photo(name); try photo(name, in: target) }
-            let window = viewer(target.appendingPathComponent("a.jpg"))
+            let window = await viewer(target.appendingPathComponent("a.jpg"))
             defer { window.close() }
             let browser = try await browser(3), other = BrowserWindowController(services: services(), initialFolder: target)
             defer { browser.close(); other.close() }
@@ -452,7 +453,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     func testAfterARefusalTheWindowReadsAgain() async throws {
         let old = try photo("a.jpg", in: target)
         try photo("a.jpg")
-        let window = viewer(old)
+        let window = await viewer(old)
         defer { window.close() }
         let browser = try await browser(1)
         defer { browser.close() }
@@ -475,7 +476,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     /// Moved, moved back in the Finder, moved again: it is the same photo all the time.
     func testMovedBackInTheFinderAndMovedAgain() async throws {
         let a = try photo("a.jpg"), there = target.appendingPathComponent("a.jpg")
-        let window = viewer(a)
+        let window = await viewer(a)
         defer { window.close() }
         for round in 1...2 {
             let browser = try await browser(1)
@@ -493,7 +494,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     /// Trashed or moved, then put back in the Finder: the very same file.
     func testAPhotoPutBackByTheFinderIsTurned() async throws {
         for trashed in [true, false] {
-            let a = try photo("a.jpg"), viewer = viewer(a)
+            let a = try photo("a.jpg"), viewer = await viewer(a)
             defer { viewer.close() }
             let browser = try await browser(1)
             defer { browser.close() }
@@ -515,7 +516,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
 
     /// In the Trash is said only when nothing is at the place.
     func testAnotherFileAtThePlaceIsNotInTheTrash() async throws {
-        let a = try photo("a.jpg"), viewer = viewer(a)
+        let a = try photo("a.jpg"), viewer = await viewer(a)
         defer { viewer.close() }
         let browser = try await browser(1)
         defer { browser.close() }
@@ -531,7 +532,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
 
     /// Saved in edit mode at the new place: still the same photo.
     func testAPhotoSavedAtItsNewPlaceIsTurned() async throws {
-        let a = try photo("a.jpg"), moved = target.appendingPathComponent("a.jpg"), old = viewer(a)
+        let a = try photo("a.jpg"), moved = target.appendingPathComponent("a.jpg"), old = await viewer(a)
         defer { old.close() }
         let browser = try await browser(1)
         defer { browser.close() }
@@ -556,7 +557,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         let real = root.path.hasPrefix("/private") ? root.path : "/private" + root.path
         dir = URL(fileURLWithPath: real).appendingPathComponent("Photos", isDirectory: true)
         target = URL(fileURLWithPath: real).appendingPathComponent("Selects", isDirectory: true)
-        let a = try photo("a.jpg"), early = viewer(a)
+        let a = try photo("a.jpg"), early = await viewer(a)
         defer { early.close() }
         let browser = try await browser(1)
         defer { browser.close() }
@@ -575,13 +576,13 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     /// What must go on working: there, there and back, and after Shrike's own turn at the new place.
     func testItStillFollowsTheRealPhoto() async throws {
         let a = try photo("a.jpg"), moved = target.appendingPathComponent("a.jpg")
-        let early = viewer(a)
+        let early = await viewer(a)
         defer { early.close() }
         let browser = try await browser(1)
         defer { browser.close() }
         browser.transfer(.move, [ImageGroup(primary: a)], to: target)
         await browser.waitForPendingFileWork()
-        let late = viewer(moved)
+        let late = await viewer(moved)
         defer { late.close() }
         _ = await press(late)
         XCTAssertEqual(turns(target), "a.jpg:6")
@@ -606,7 +607,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
     private func turned(_ kind: Kind, _ a: URL) async throws -> Turned {
         switch kind {
         case .viewer:
-            let window = viewer(a), toast = window.contentRootForTesting.toastHost, undo = window.undoManagerForTesting
+            let window = await viewer(a), toast = window.contentRootForTesting.toastHost, undo = window.undoManagerForTesting
             _ = await press(window)
             func run(_ step: () -> Void) async -> String? { toast.dismiss(); step(); await window.waitForFileVersionSwap(); return toast.content?.message }
             return ({ await run(undo.undo) }, { await run(undo.redo) }, { window.close() })
@@ -626,6 +627,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             await wait { window.panes.allSatisfy { $0.view.imageView.image != nil } }
             window.rotateFocused(.rotate(quarters: 1))
             await window.waitForOrientationWrites()
+            await haveRead(window)
             let undo = window.compareUndoManager
             func run(_ step: () -> Void) async -> String? {
                 let told = window.toastsForTesting.count
@@ -635,6 +637,27 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             }
             return ({ await run(undo.undo) }, { await run(undo.redo) }, { window.close(); CompareWindow.presentsWindows = true })
         }
+    }
+
+    /// Every pane has read its photo as the file is now. A turn and its Undo end before that: a photo that takes
+    /// the name now would be the one the pane reads, and then the pane rightly stays with it.
+    private func haveRead(_ window: CompareWindow) async {
+        await wait { window.panes.allSatisfy { pane in
+            let url = window.list[pane.index].primary, now = FileContentStamp.read(url)
+            return now != nil && pane.readAt.stamp == now && pane.loadedURL == url && pane.view.imageView.image != nil
+        } }
+    }
+
+    /// `work` ends with a call to all windows to look at their files again (a move, an Undo). Compare looks at one
+    /// pane after the other, and nothing says when. The photo of the second pane is a new one, so when that one is
+    /// read, the first pane's file has been looked at too, and what comes to its name now is not noticed.
+    private func looked(_ window: CompareWindow, after work: () async -> Void) async throws {
+        let second = window.panes[1], url = window.list[second.index].primary
+        try photo(url.lastPathComponent, in: url.deletingLastPathComponent(), 300, 300)
+        let new = try XCTUnwrap(FileContentStamp.read(url))
+        XCTAssertNotEqual(second.readAt.stamp, new)
+        await work()
+        await wait { second.readAt.stamp == new }
     }
 
     private func content(_ url: URL) -> Data? { try? Data(contentsOf: url) }
@@ -653,8 +676,12 @@ final class TurnFollowsThePhotoTests: XCTestCase {
                 let there = moves ? target.appendingPathComponent("a.jpg") : dir.appendingPathComponent("x.jpg")
                 let browser = try await browser(1)
                 defer { browser.close() }
-                if moves { browser.transfer(.move, [ImageGroup(primary: a)], to: target) } else { browser.rename(ImageGroup(primary: a), to: "x", registerUndo: false) }
-                await browser.waitForPendingFileWork()
+                func leave() async {
+                    if moves { browser.transfer(.move, [ImageGroup(primary: a)], to: target) } else { browser.rename(ImageGroup(primary: a), to: "x", registerUndo: false) }
+                    await browser.waitForPendingFileWork()
+                }
+                // A rename calls nobody.
+                if moves, kind == .compare { try await looked(XCTUnwrap(CompareWindow.current), after: leave) } else { await leave() }
                 if taken { try photo("a.jpg", 600, 200) }
                 let other = content(a)
                 for round in 1...2 {
@@ -733,7 +760,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         for fails in [false, true] {
             let a = try photo("a.jpg"), x = dir.appendingPathComponent("x.jpg"), old = content(a), window = try await turned(.viewer, a), once = content(a)
             defer { window.close() }
-            let second = viewer(a)
+            let second = await viewer(a)
             defer { second.close() }
             _ = await press(second)
             let browser = try await browser(1)
@@ -859,7 +886,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         let record = try await store.backup(a, reason: .save)
         try photo("a.jpg", 300, 300)
         await store.noteWritten(a)
-        let new = content(a), window = viewer(a), group = ImageGroup(primary: a, companions: [.init(url: raw, kind: .raw)])
+        let new = content(a), window = await viewer(a), group = ImageGroup(primary: a, companions: [.init(url: raw, kind: .raw)])
         defer { window.close() }
         window.registerVersionUndo(url: a, step: FileVersionStep(record: record), actionName: "Save", undoToast: SaveCopy.saveUndone, redoToast: SaveCopy.saved)
         let browser = try await browser(1)
@@ -886,15 +913,27 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             for (isBack, isSaved) in [(false, false), (true, false), (false, true)] {
                 let what = "\(kind) back \(isBack) saved \(isSaved)", a = try photo("a.jpg"), old = content(a), window = try await turned(kind, a)
                 defer { window.close() }
-                _ = await window.undo()
+                let compare = kind == .compare ? CompareWindow.current : nil
+                // The window has read the photo again before the next one gets its name.
+                if let compare {
+                    try await looked(compare) { _ = await window.undo() }
+                    await haveRead(compare)
+                } else {
+                    let viewer = try XCTUnwrap(lastViewer)
+                    _ = await window.undo()
+                    await wait { viewer.contentRootForTesting.pictureReadAt.stamp == FileContentStamp.read(a) }
+                }
                 XCTAssertEqual(content(a), old)
                 try photo("c.jpg", 600, 200)
                 let browser = try await browser(2), moved = target.appendingPathComponent("a.jpg")
                 defer { browser.close() }
                 browser.rename(ImageGroup(primary: a), to: "x", registerUndo: false)
                 browser.rename(ImageGroup(primary: dir.appendingPathComponent("c.jpg")), to: "a", registerUndo: false)
-                browser.transfer(.move, [ImageGroup(primary: a)], to: target)
-                await browser.waitForPendingFileWork()
+                func leave() async {
+                    browser.transfer(.move, [ImageGroup(primary: a)], to: target)
+                    await browser.waitForPendingFileWork()
+                }
+                if let compare { try await looked(compare, after: leave) } else { await leave() }
                 if isBack { try FileManager.default.moveItem(at: moved, to: a) }     // in the Finder
                 if isSaved {
                     let before = FileStamp(of: moved)
@@ -1108,6 +1147,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
         defer { window.close(); CompareWindow.presentsWindows = true }
         window.rotateFocused(.rotate(quarters: 1))
         await window.waitForOrientationWrites()
+        await haveRead(window)      // or it finds nothing at the old name, and a pane without a picture is not turned
         try await rename(ImageGroup(primary: a), "m")
         window.rotateFocused(.rotate(quarters: 1))
         await window.waitForOrientationWrites()
@@ -1263,7 +1303,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
                 viewer.undoManagerForTesting.redo(); await viewer.waitForFileVersionSwap()
             }),
             ("turned in another window", { a, _ in
-                let other = self.viewer(a)
+                let other = await self.viewer(a)
                 _ = await self.press(other)
                 other.close()
             }),
@@ -1280,7 +1320,7 @@ final class TurnFollowsThePhotoTests: XCTestCase {
             ("saved in another window", { a, _ in try await self.save(a) }),
             ("saved, then turned in another window", { a, _ in
                 try await self.save(a)
-                let other = self.viewer(a)
+                let other = await self.viewer(a)
                 _ = await self.press(other)
                 other.close()
             }),
